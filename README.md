@@ -32,7 +32,7 @@ A native macOS visual editor for designing polished drag-to-Applications disk im
 - Explicit confirmation before attaching unsigned or ad-hoc-signed applications
 - Automatic extraction of the selected application's bundled icon
 - Per-application icon overrides using SVG, PDF, PNG, TIFF, JPEG, or ICNS artwork
-- Retina-aware 660 × 400 point canvas
+- Retina-aware 660 × 400 px canvas
 
 Projects save as versioned `.dmgstudio` directory packages. The package format and mappings for other DMG providers are documented in [Documentation/ProjectFormat.md](Documentation/ProjectFormat.md).
 

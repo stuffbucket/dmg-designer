@@ -5,30 +5,55 @@ import SwiftUI
 final class AppLifecycleRegistry {
     static let shared = AppLifecycleRegistry()
 
-    weak var activeSession: ProjectSession?
     private(set) var terminationApproved = false
     private var terminationPending = false
+    private var sessions: [WeakProjectSession] = []
 
     func register(_ session: ProjectSession) {
-        activeSession = session
+        sessions.removeAll { $0.value == nil }
+        guard !sessions.contains(where: { $0.value === session }) else { return }
+        sessions.append(WeakProjectSession(session))
+    }
+
+    func unregister(_ session: ProjectSession?) {
+        sessions.removeAll { $0.value == nil || $0.value === session }
     }
 
     func applicationShouldTerminate(_ application: NSApplication) -> NSApplication.TerminateReply {
         if terminationApproved { return .terminateNow }
         guard !terminationPending else { return .terminateLater }
-        guard let activeSession else { return .terminateNow }
 
+        let liveSessions = sessions.compactMap(\.value)
+        guard !liveSessions.isEmpty else { return .terminateNow }
         terminationPending = true
-        activeSession.requestFinalization { [weak self] approved in
+        finalize(liveSessions, at: 0, application: application)
+        return .terminateLater
+    }
+
+    private func finalize(_ liveSessions: [ProjectSession], at index: Int, application: NSApplication) {
+        guard index < liveSessions.count else {
+            terminationPending = false
+            terminationApproved = true
+            application.reply(toApplicationShouldTerminate: true)
+            return
+        }
+        liveSessions[index].requestFinalization { [weak self] approved in
             guard let self else {
                 application.reply(toApplicationShouldTerminate: false)
                 return
             }
-            self.terminationPending = false
-            self.terminationApproved = approved
-            application.reply(toApplicationShouldTerminate: approved)
+            guard approved else {
+                self.terminationPending = false
+                application.reply(toApplicationShouldTerminate: false)
+                return
+            }
+            self.finalize(liveSessions, at: index + 1, application: application)
         }
-        return .terminateLater
+    }
+
+    private final class WeakProjectSession {
+        weak var value: ProjectSession?
+        init(_ value: ProjectSession) { self.value = value }
     }
 }
 
@@ -46,6 +71,7 @@ final class WindowLifecycleCoordinator {
     private var proxies: [ObjectIdentifier: WindowDelegateProxy] = [:]
 
     func install(on window: NSWindow, session: ProjectSession) {
+        session.window = window
         let identifier = ObjectIdentifier(window)
         if let proxy = proxies[identifier] {
             proxy.session = session
@@ -56,13 +82,17 @@ final class WindowLifecycleCoordinator {
         window.delegate = proxy
     }
 
-    func closeApprovedWindow() {
-        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+    func closeApprovedWindow(for session: ProjectSession) {
+        guard let window = session.window else { return }
         if let proxy = proxies[ObjectIdentifier(window)] {
             proxy.closeWithoutAnotherPrompt()
         } else {
             window.performClose(nil)
         }
+    }
+
+    private func removeProxy(for window: NSWindow) {
+        proxies[ObjectIdentifier(window)] = nil
     }
 
     private final class WindowDelegateProxy: NSObject, NSWindowDelegate {
@@ -88,6 +118,14 @@ final class WindowLifecycleCoordinator {
                 sender.performClose(nil)
             }
             return false
+        }
+
+        func windowWillClose(_ notification: Notification) {
+            previousDelegate?.windowWillClose?(notification)
+            AppLifecycleRegistry.shared.unregister(session)
+            if let window {
+                WindowLifecycleCoordinator.shared.removeProxy(for: window)
+            }
         }
 
         @MainActor

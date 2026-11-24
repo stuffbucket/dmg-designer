@@ -203,46 +203,67 @@ struct LabeledInspectorControl<Content: View>: View {
     }
 
     var body: some View {
-        LabeledContent(label) {
+        HStack(alignment: .firstTextBaseline, spacing: DesignerTokens.spacingM) {
+            Text(label)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
             content
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 }
 
-/// A compact, directly editable numeric form row.
+/// A compact compound numeric field for inspectors: an inline leading label,
+/// trailing editable value, and optional trailing unit in one outlined control.
+/// Prefer this over split label/input rows so related values remain visually grouped.
 struct PrecisionField: View {
     let label: String
     @Binding var value: Double
     var suffix: String = ""
     var onCancel: () -> Void = {}
 
-    var body: some View {
-        LabeledContent {
-            HStack(spacing: DesignerTokens.spacingXS) {
-                TextField(
-                    "",
-                    value: $value,
-                    format: .number.precision(.fractionLength(0...2))
-                )
-                .textFieldStyle(.roundedBorder)
-                .multilineTextAlignment(.trailing)
-                .frame(minWidth: DesignerTokens.numericFieldWidth, maxWidth: .infinity)
-                .onExitCommand(perform: onCancel)
-                .accessibilityLabel(label)
+    @FocusState private var isFocused: Bool
 
-                if !suffix.isEmpty {
-                    Text(suffix)
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: 14, alignment: .leading)
-                }
-            }
-        } label: {
+    var body: some View {
+        HStack(spacing: DesignerTokens.spacingS) {
             Text(label)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
+
+            TextField(
+                "",
+                value: $value,
+                format: .number.precision(.fractionLength(0...2))
+            )
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(.trailing)
+            .frame(minWidth: DesignerTokens.numericFieldWidth, maxWidth: .infinity)
+            .focused($isFocused)
+            .onExitCommand(perform: onCancel)
+            .accessibilityLabel(label)
+
+            if !suffix.isEmpty {
+                Text(suffix)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
         }
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, DesignerTokens.spacingS)
+        .frame(maxWidth: .infinity, minHeight: DesignerTokens.controlHeight)
+        .background(
+            Color(nsColor: .controlBackgroundColor),
+            in: RoundedRectangle(cornerRadius: DesignerTokens.cornerRadius - 3)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: DesignerTokens.cornerRadius - 3)
+                .stroke(
+                    isFocused ? Color.accentColor : Color(nsColor: .separatorColor).opacity(0.75),
+                    lineWidth: isFocused ? 2 : 1
+                )
+        }
+        .contentShape(RoundedRectangle(cornerRadius: DesignerTokens.cornerRadius - 3))
+        .onTapGesture { isFocused = true }
         .help("Edit \(label.lowercased())")
     }
 }
@@ -296,6 +317,13 @@ struct CanvasToolbarButtonStyle: ButtonStyle {
 }
 
 extension View {
+    /// A restrained level-4 surface elevation for floating editor chrome.
+    func elevation4() -> some View {
+        shadow(color: .black.opacity(0.20), radius: 2, y: 2)
+            .shadow(color: .black.opacity(0.14), radius: 3, y: 4)
+            .shadow(color: .black.opacity(0.12), radius: 5, y: 1)
+    }
+
     /// A macOS pointer affordance for compact controls that otherwise have no button chrome.
     func pointingHandOnHover() -> some View {
         onContinuousHover { phase in

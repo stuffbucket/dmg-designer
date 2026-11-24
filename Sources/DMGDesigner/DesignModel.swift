@@ -97,7 +97,7 @@ enum ArrowStyle: String, Codable, CaseIterable, Identifiable, Sendable {
         case .curved: "Curved"
         case .straight: "Straight"
         case .elbow: "Elbow"
-        case .handDrawn: "Hand-drawn"
+        case .handDrawn: "Swoosh"
         case .none: "None"
         }
     }
@@ -478,6 +478,19 @@ final class DesignDocument {
 
     var exportPrerequisiteIssues: [String] {
         var issues: [String] = []
+        if projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            issues.append("Enter a project name.")
+        }
+        if volumeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            issues.append("Enter a mounted volume name.")
+        }
+        if outputFilename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            issues.append("Enter an output DMG filename.")
+        }
+        if !canvasWidth.isFinite || canvasWidth <= 0 || !canvasHeight.isFinite || canvasHeight <= 0
+            || canvasWidth * canvasHeight > 4_194_304 {
+            issues.append("Choose positive Finder window dimensions totaling no more than 4,194,304 square pixels.")
+        }
         if let sourceAppPath {
             let appURL = URL(fileURLWithPath: sourceAppPath)
             var isDirectory: ObjCBool = false
@@ -498,9 +511,8 @@ final class DesignDocument {
            !FileManager.default.fileExists(atPath: path) {
             issues.append("Replace or remove the missing Finder background asset.")
         }
-        if let path = workspaceArtboardAssetPath,
-           !FileManager.default.fileExists(atPath: path) {
-            issues.append("Replace or remove the missing workspace asset.")
+        if finderBackgroundSource == .web {
+            issues.append("Choose a template, color, gradient, or image Finder background; web backgrounds cannot currently be captured for export.")
         }
         if volumeIconTreatment == .custom,
            !(customVolumeIconPath.map { $0.lowercased().hasSuffix(".icns") && FileManager.default.fileExists(atPath: $0) } ?? false) {

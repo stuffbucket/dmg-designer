@@ -308,15 +308,24 @@ public final class DMGBuilder {
     private func run(_ executable: URL, _ arguments: [String]) throws -> Data {
         let process = Process()
         let stdout = Pipe()
-        let stderr = Pipe()
+        let stderrURL = fileManager.temporaryDirectory.appendingPathComponent("DMGStudioProcess-\(UUID().uuidString).stderr")
+        guard fileManager.createFile(atPath: stderrURL.path, contents: nil),
+              let stderr = try? FileHandle(forWritingTo: stderrURL) else {
+            throw DMGBuilderError.unsupported("a temporary process log could not be created")
+        }
+        defer {
+            try? stderr.close()
+            try? fileManager.removeItem(at: stderrURL)
+        }
         process.executableURL = executable
         process.arguments = arguments
         process.standardOutput = stdout
         process.standardError = stderr
         try process.run()
         let output = stdout.fileHandleForReading.readDataToEndOfFile()
-        let errors = stderr.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        try stderr.close()
+        let errors = (try? Data(contentsOf: stderrURL)) ?? Data()
         guard process.terminationStatus == 0 else {
             let message = String(decoding: errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             throw DMGBuilderError.toolFailed(tool: executable.lastPathComponent, status: process.terminationStatus, message: message)

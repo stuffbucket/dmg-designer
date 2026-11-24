@@ -21,6 +21,7 @@ final class ProjectSession {
     private let exportHistoryStore = ExportHistoryStore()
     private var finalizationInProgress = false
     private var finalizationWaiters: [(Bool) -> Void] = []
+    weak var window: NSWindow?
 
     init(document: DesignDocument? = nil) {
         self.document = document
@@ -131,9 +132,9 @@ final class ProjectSession {
     }
 
     func closeWindow() {
-        requestFinalization { approved in
-            guard approved else { return }
-            WindowLifecycleCoordinator.shared.closeApprovedWindow()
+        requestFinalization { [weak self] approved in
+            guard approved, let self else { return }
+            WindowLifecycleCoordinator.shared.closeApprovedWindow(for: self)
         }
     }
 
@@ -267,7 +268,7 @@ final class ProjectSession {
             }
             do {
                 try manager.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
-                try ProjectBridge.save(configuration, to: projectPackage)
+                try await ProjectBridge.save(configuration, to: projectPackage, includeEditorAssets: false)
                 try DMGBuilder().build(projectURL: projectPackage, outputURL: temporaryOutput, appOverrideURL: appURL)
                 if manager.fileExists(atPath: outputURL.path) {
                     _ = try manager.replaceItemAt(outputURL, withItemAt: temporaryOutput)
@@ -545,12 +546,144 @@ private struct ExportHistoryStore {
     }
 }
 
+@MainActor
+private enum FinderBackgroundRenderer {
+    @MainActor
+    static func pngData(for configuration: DesignConfiguration) throws -> Data {
+        guard configuration.canvasWidth.isFinite, configuration.canvasWidth > 0,
+              configuration.canvasHeight.isFinite, configuration.canvasHeight > 0,
+              configuration.canvasWidth * configuration.canvasHeight <= 4_194_304 else {
+            throw DMGBuilderError.unsupported("Finder window dimensions must be positive and no larger than 4,194,304 square pixels")
+        }
+        let renderer = ImageRenderer(content: FinderBackgroundExportView(configuration: configuration))
+        renderer.scale = 2
+        guard let image = renderer.nsImage,
+              let tiff = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let png = bitmap.representation(using: .png, properties: [:]) else {
+            throw DMGBuilderError.unsupported("the Finder background could not be rendered")
+        }
+        return png
+    }
+}
+
+private struct FinderBackgroundExportView: View {
+    let configuration: DesignConfiguration
+
+    private var backgroundImage: NSImage? {
+        configuration.backgroundAssetPath.flatMap(NSImage.init(contentsOfFile:))
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if configuration.backgroundVisible ?? true {
+                FinderBackgroundView(
+                    style: configuration.style,
+                    accentHex: configuration.accentHex,
+                    volumeName: configuration.volumeName,
+                    canvasWidth: configuration.canvasWidth,
+                    canvasHeight: configuration.canvasHeight,
+                    showGrain: configuration.showGrain,
+                    showInstruction: configuration.showInstruction,
+                    customImage: backgroundImage,
+                    imageScaleMode: configuration.backgroundScaleMode,
+                    source: configuration.artboardSource,
+                    colorHex: configuration.artboardColorHex,
+                    gradientID: configuration.artboardGradientID ?? ArtboardGradient.defaultID,
+                    webURL: configuration.webBackgroundURL
+                )
+            } else {
+                Color.white
+            }
+
+            if configuration.arrowVisible ?? true, configuration.arrowStyle != .none {
+                InstallArrowShape(style: configuration.arrowStyle)
+                    .stroke(
+                        Color(hex: configuration.arrowColorHex),
+                        style: StrokeStyle(lineWidth: configuration.arrowWidth, lineCap: .round, lineJoin: .round)
+                    )
+                    .padding(8)
+                    .frame(width: configuration.arrowCanvasWidth + 16, height: configuration.arrowCanvasHeight + 16)
+                    .position(x: configuration.arrowX, y: configuration.arrowY)
+                    .opacity(configuration.arrowOpacity ?? 1)
+                    .blendMode((configuration.arrowBlendMode ?? .normal).swiftUIValue)
+            }
+
+            ForEach(configuration.items.filter { $0.kind.isArtwork && $0.isVisible }) { item in
+                let itemWidth = max(item.width, 24) + 12
+                let itemHeight = max(item.height, 24) + 12
+                InstallerItemView(
+                    item: item,
+                    size: configuration.iconSize,
+                    textSize: configuration.textSize,
+                    isSelected: false,
+                    isHovered: false,
+                    appIcon: artworkImage(for: item),
+                    backgroundHex: effectiveBackgroundHex(for: item)
+                )
+                .frame(width: itemWidth, height: itemHeight)
+                .position(x: item.x, y: item.y)
+                .blendMode(item.blendMode.swiftUIValue)
+                .zIndex(item.zIndex)
+            }
+        }
+        .frame(width: configuration.canvasWidth, height: configuration.canvasHeight)
+        .clipped()
+    }
+
+    private func artworkImage(for item: CanvasItem) -> NSImage? {
+        (item.customIconPath ?? item.sourcePath).flatMap(NSImage.init(contentsOfFile:))
+    }
+
+    private func effectiveBackgroundHex(for item: CanvasItem) -> String {
+        guard configuration.backgroundVisible ?? true else { return "FFFFFF" }
+        if configuration.artboardSource == .image || configuration.artboardSource == .desktop,
+           let sampled = backgroundImage?.sampledHex(
+               normalizedX: item.x / max(configuration.canvasWidth, 1),
+               normalizedY: item.y / max(configuration.canvasHeight, 1)
+           ) {
+            return sampled
+        }
+        return FinderBackgroundContrast.approximateHex(
+            source: configuration.artboardSource,
+            style: configuration.style,
+            colorHex: configuration.artboardColorHex,
+            gradientID: configuration.artboardGradientID ?? ArtboardGradient.defaultID,
+            x: item.x,
+            y: item.y,
+            width: configuration.canvasWidth,
+            height: configuration.canvasHeight
+        )
+    }
+}
+
+@MainActor
 enum ProjectBridge {
-    static func save(_ sourceConfiguration: DesignConfiguration, to packageURL: URL) throws {
+    static func save(
+        _ sourceConfiguration: DesignConfiguration,
+        to packageURL: URL,
+        includeEditorAssets: Bool = true
+    ) throws {
         var configuration = sourceConfiguration
         var assets: [ProjectManifest.Asset] = []
         var copies: [AssetCopy] = []
         var embeddedBySource: [String: String] = [:]
+
+        let renderedBackgroundData = try FinderBackgroundRenderer.pngData(for: sourceConfiguration)
+        let renderedRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DMGStudioBackground-\(UUID().uuidString)", isDirectory: true)
+        let renderedBackgroundURL = renderedRoot.appendingPathComponent("background.png")
+        try FileManager.default.createDirectory(at: renderedRoot, withIntermediateDirectories: true)
+        try renderedBackgroundData.write(to: renderedBackgroundURL, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: renderedRoot) }
+        let renderedBackgroundPath = "Assets/Background/Rendered/background.png"
+        assets.append(.init(
+            id: "rendered-finder-background",
+            role: .background,
+            path: renderedBackgroundPath,
+            originalFilename: "background.png"
+        ))
+        copies.append(.init(sourceURL: renderedBackgroundURL, relativePath: renderedBackgroundPath))
 
         func embed(_ path: String, role: ProjectManifest.Asset.Role, stableID: String, directory: String) throws -> String {
             if let existing = embeddedBySource["\(role.rawValue):\(path)"] { return existing }
@@ -564,18 +697,23 @@ enum ProjectBridge {
             return relative
         }
 
-        var backgroundReference: String?
         if let path = configuration.backgroundAssetPath {
-            backgroundReference = try embed(path, role: .background, stableID: "background", directory: "Background")
-            configuration.backgroundAssetPath = backgroundReference
+            configuration.backgroundAssetPath = try embed(
+                path,
+                role: .background,
+                stableID: "background",
+                directory: "Background"
+            )
         }
-        if let path = configuration.workspaceArtboardAssetPath {
+        if includeEditorAssets, let path = configuration.workspaceArtboardAssetPath {
             configuration.workspaceArtboardAssetPath = try embed(
                 path,
                 role: .workspaceArtboard,
                 stableID: "workspace-artboard",
                 directory: "Editor/WorkspaceArtboard"
             )
+        } else if !includeEditorAssets {
+            configuration.workspaceArtboardAssetPath = nil
         }
 
         var itemContentReferences: [UUID: String] = [:]
@@ -610,7 +748,7 @@ enum ProjectBridge {
         let design = try JSONDecoder().decode(JSONValue.self, from: designData)
         let sourceAppPath = sourceConfiguration.sourceAppPath
         let bundleName = sourceAppPath.map { URL(fileURLWithPath: $0).lastPathComponent }
-        let finderItems: [ProjectManifest.Item] = sourceConfiguration.items.compactMap { item in
+        let finderItems: [ProjectManifest.Item] = sourceConfiguration.items.filter(\.isVisible).compactMap { item in
             let source: ProjectManifest.Item.Source
             let kind: ProjectManifest.Item.Kind
             let name: String
@@ -643,16 +781,21 @@ enum ProjectBridge {
             return .init(id: item.id.uuidString, kind: kind, name: name, x: item.x, y: item.y, source: source, icon: icon)
         }
 
-        let background: ProjectManifest.Background = backgroundReference.map { .asset(path: $0) }
-            ?? .color(hex: sourceConfiguration.artboardColorHex)
+        let background: ProjectManifest.Background = .asset(path: renderedBackgroundPath)
         let format = mapFormat(sourceConfiguration.diskImageFormat ?? .compressedReadOnly)
         let compression = format == .compressedReadOnly ? mapCompression(sourceConfiguration.diskImageCompression ?? .zlib) : nil
+        let projectName = (sourceConfiguration.projectName ?? sourceConfiguration.name)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let volumeName = sourceConfiguration.volumeName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let configuredOutputFilename = sourceConfiguration.outputFilename?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let manifestVolumeName = volumeName.isEmpty ? "Untitled" : volumeName
         let manifest = ProjectManifest(
-            project: .init(name: sourceConfiguration.projectName ?? sourceConfiguration.name),
+            project: .init(name: projectName.isEmpty ? "Untitled" : projectName),
             application: .init(path: sourceAppPath, expectedBundleName: bundleName),
             diskImage: .init(
-                volumeName: sourceConfiguration.volumeName,
-                outputFilename: sourceConfiguration.outputFilename ?? DesignDocument.defaultOutputFilename(for: sourceConfiguration.volumeName),
+                volumeName: manifestVolumeName,
+                outputFilename: configuredOutputFilename.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? DesignDocument.defaultOutputFilename(for: manifestVolumeName),
                 filesystem: sourceConfiguration.diskFilesystem == .hfsPlus ? .hfsPlus : .apfs,
                 format: format,
                 compression: compression,

@@ -59,6 +59,7 @@ struct FinderWindowPreview: View {
     var itemGesture: ((CanvasItem) -> AnyGesture<DragGesture.Value>)?
     var resizeGesture: ((CanvasItem, ResizeHandle) -> AnyGesture<DragGesture.Value>)? = nil
     var onSelectArrow: (() -> Void)? = nil
+    var onSelectBackground: (() -> Void)? = nil
     var onVolumeNameChange: ((String) -> Void)? = nil
     var onCancelEditing: (() -> Void)? = nil
     var onSelect: ((UUID) -> Void)?
@@ -87,6 +88,10 @@ struct FinderWindowPreview: View {
                         webURL: finderBackgroundWebURL
                     )
                 }
+
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { onSelectBackground?() }
 
                 installArrow
 
@@ -139,7 +144,7 @@ struct FinderWindowPreview: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(.black.opacity(0.13), lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.16), radius: 24, y: 12)
+        .elevation4()
         .environment(\.colorScheme, previewColorScheme)
     }
 
@@ -307,17 +312,12 @@ struct InstallArrowShape: Shape {
             path.addQuadCurve(to: CGPoint(x: rect.width * 0.62, y: midY), control: CGPoint(x: rect.width * 0.62, y: rect.height * 0.28))
             path.addLine(to: tip)
         case .handDrawn:
-            path.move(to: CGPoint(x: 2, y: midY + 2))
+            // A single, pronounced upward sweep kept distinct from the curved S-shape.
+            path.move(to: CGPoint(x: 2, y: rect.height * 0.72))
             path.addCurve(
                 to: tip,
-                control1: CGPoint(x: rect.width * 0.24, y: -1),
-                control2: CGPoint(x: rect.width * 0.62, y: rect.maxY + 1)
-            )
-            path.move(to: CGPoint(x: 3, y: midY - 1))
-            path.addCurve(
-                to: CGPoint(x: tip.x - 1, y: tip.y - 1),
-                control1: CGPoint(x: rect.width * 0.25, y: 2),
-                control2: CGPoint(x: rect.width * 0.62, y: rect.maxY - 2)
+                control1: CGPoint(x: rect.width * 0.26, y: rect.height * 0.02),
+                control2: CGPoint(x: rect.width * 0.68, y: rect.height * 0.04)
             )
         case .none:
             break

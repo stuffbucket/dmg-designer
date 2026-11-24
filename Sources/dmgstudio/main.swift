@@ -11,7 +11,7 @@ struct DMGStudioCLI {
                 let url = URL(fileURLWithPath: project)
                 let manifest = try ProjectArchive.load(from: url)
                 _ = try DMGBuildPlan(manifest: manifest)
-                writeError("Valid: \(url.path) (format \(manifest.formatVersion))")
+                print("Valid: \(url.path) (format \(manifest.formatVersion))")
             case .inspect(let project):
                 let url = URL(fileURLWithPath: project)
                 let manifest = try ProjectArchive.load(from: url)

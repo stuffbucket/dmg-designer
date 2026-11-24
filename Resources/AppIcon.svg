@@ -1,46 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#26262a"/>
-      <stop offset="0.55" stop-color="#151518"/>
-      <stop offset="1" stop-color="#09090b"/>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2B3136"/>
+      <stop offset="1" stop-color="#181C20"/>
     </linearGradient>
-    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="0.35" stop-color="#e4e6ea"/>
-      <stop offset="0.68" stop-color="#aeb3ba"/>
-      <stop offset="1" stop-color="#f8f8f9"/>
+    <linearGradient id="driveTop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2695FF"/>
+      <stop offset="1" stop-color="#087AF0"/>
     </linearGradient>
-    <linearGradient id="fold" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#f8f9fa"/>
-      <stop offset="1" stop-color="#969ca5"/>
+    <linearGradient id="driveBase" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0A84FF"/>
+      <stop offset="1" stop-color="#006EE0"/>
     </linearGradient>
-    <linearGradient id="word" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#6fe6ff"/>
-      <stop offset="0.34" stop-color="#8d82ff"/>
-      <stop offset="0.66" stop-color="#ff73b7"/>
-      <stop offset="1" stop-color="#ffbb58"/>
-    </linearGradient>
-    <filter id="shadow" x="-30%" y="-30%" width="180%" height="180%">
-      <feDropShadow dx="0" dy="28" stdDeviation="32" flood-color="#000" flood-opacity="0.55"/>
-    </filter>
-    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="10"/>
+    <filter id="driveShadow" x="-30%" y="-30%" width="160%" height="180%">
+      <feDropShadow dx="0" dy="28" stdDeviation="34" flood-color="#000000" flood-opacity="0.42"/>
     </filter>
   </defs>
 
-  <rect x="54" y="54" width="916" height="916" rx="218" fill="url(#bg)" stroke="#ffffff" stroke-opacity="0.18" stroke-width="6"/>
-  <ellipse cx="346" cy="817" rx="255" ry="60" fill="#000" opacity="0.55" filter="url(#soft)"/>
+  <rect x="54" y="54" width="916" height="916" rx="218" fill="url(#background)"/>
+  <rect x="57" y="57" width="910" height="910" rx="215" fill="none" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="6"/>
 
-  <g filter="url(#shadow)">
-    <path d="M132 190 Q132 126 196 126 H488 L654 292 V788 Q654 852 590 852 H196 Q132 852 132 788 Z" fill="url(#metal)"/>
-    <path d="M488 126 V244 Q488 292 536 292 H654 Z" fill="url(#fold)"/>
-    <path d="M488 126 V244 Q488 292 536 292 H654" fill="none" stroke="#ffffff" stroke-opacity="0.75" stroke-width="8"/>
-    <rect x="214" y="496" width="356" height="238" rx="54" fill="#aeb3ba" stroke="#ffffff" stroke-opacity="0.7" stroke-width="7"/>
-    <rect x="240" y="522" width="304" height="178" rx="34" fill="#cfd3d8"/>
-    <path d="M392 550 V644 M338 602 L392 656 L446 602" fill="none" stroke="#ffffff" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+  <g filter="url(#driveShadow)">
+    <path d="M304 490 L348 342 Q362 296 410 296 H614 Q662 296 676 342 L720 490 Z" fill="url(#driveTop)"/>
+    <path d="M344 370 Q354 328 408 328 H616 Q670 328 680 370" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="10" stroke-linecap="round"/>
+    <rect x="226" y="466" width="572" height="286" rx="116" fill="url(#driveBase)"/>
+    <path d="M266 506 H758" fill="none" stroke="#005FC7" stroke-width="18" stroke-linecap="round" opacity="0.88"/>
+    <path d="M292 526 H732" fill="none" stroke="#45A8FF" stroke-opacity="0.32" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="680" cy="616" r="39" fill="#17314A"/>
+    <circle cx="668" cy="604" r="10" fill="#FFFFFF" opacity="0.18"/>
   </g>
-
-  <text x="465" y="790" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="202" font-weight="800" letter-spacing="-18" fill="#000" opacity="0.72">DMG</text>
-  <text x="454" y="774" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="202" font-weight="800" letter-spacing="-18" fill="url(#word)" stroke="#ffffff" stroke-opacity="0.28" stroke-width="3">DMG</text>
 </svg>

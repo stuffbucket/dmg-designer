@@ -42,7 +42,7 @@ Export history is not part of the project format and never dirties a project. Th
 The manifest is direct JSON rather than an encoded Swift object graph:
 
 - `diskImage.volumeName`, `filesystem`, `format`, and `compression` map to `hdiutil` create/convert options.
-- `finder.window`, `background`, `iconSize`, `textSize`, and item `x`/`y` map to Finder window and icon-view settings.
+- `finder.window`, `background`, `iconSize`, `textSize`, and item `x`/`y` map to Finder window and icon-view settings. Their numeric dimensions use logical pixels (`px`); Retina background assets may contain 2× backing pixels.
 - The application source and Applications link map to electron-builder `contents` entries.
 
 Adapters should validate unsupported values rather than ignore them. DMG Studio's bundled builder creates unsigned, unnotarized images only; signing and notarization are outside this format and tool.

@@ -45,6 +45,19 @@ struct DesignerView: View {
         case distributeHorizontally, distributeVertically
     }
 
+    private enum ScreenshotTarget {
+        case finderWindow
+        case overallScene
+    }
+
+    private enum ScreenshotCaptureError: LocalizedError {
+        case renderingFailed
+
+        var errorDescription: String? {
+            "The screenshot could not be rendered."
+        }
+    }
+
     @Bindable var document: DesignDocument
     let onShowTemplates: () -> Void
     @Environment(\.undoManager) private var undoManager
@@ -77,6 +90,7 @@ struct DesignerView: View {
     @State private var hoveredSidebarArtwork: ArtworkSelection?
     @State private var arrowResizeArmed = false
     @State private var sizeStatusHovered = false
+    @State private var exportAfterBuildSheetDismisses = false
 
     private static let layerPasteboardType = NSPasteboard.PasteboardType("com.stuffbucket.dmg-studio.canvas-items")
 
@@ -96,9 +110,14 @@ struct DesignerView: View {
         .modifier(HiddenToolbarTitle())
         .toolbarBackground(Color(nsColor: .windowBackgroundColor), for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
-        .sheet(isPresented: $buildSheetPresented) {
+        .sheet(isPresented: $buildSheetPresented, onDismiss: {
+            guard exportAfterBuildSheetDismisses else { return }
+            exportAfterBuildSheetDismisses = false
+            projectSession.exportDMG()
+        }) {
             BuildReadinessSheet(document: document) { itemID, icon in
                 resolvedIcons[itemID] = icon
+                exportAfterBuildSheetDismisses = true
             }
         }
         .alert("DMG Studio", isPresented: Binding(
@@ -136,10 +155,17 @@ struct DesignerView: View {
         .onChange(of: document.workspaceArtboardWebURL) { _, _ in
             prepareWorkspaceWebURL()
         }
-        .onChange(of: document.configuration) { _, _ in
-            document.isEdited = true
+        .onChange(of: document.configuration) { oldValue, newValue in
+            var oldUserValues = oldValue
+            var newUserValues = newValue
+            oldUserValues.estimatedImageSizeBytes = nil
+            newUserValues.estimatedImageSizeBytes = nil
+            if oldUserValues != newUserValues {
+                document.isEdited = true
+            }
         }
         .background(WindowIdentityConfigurator(title: document.projectName, isEdited: document.isEdited))
+        .background(EscapeKeyMonitor(action: clearSelection))
         .focusedSceneValue(
             \.editorCommandActions,
             EditorCommandActions(
@@ -162,14 +188,35 @@ struct DesignerView: View {
                 .frame(minWidth: 140, idealWidth: 220, maxWidth: 300)
                 .accessibilityLabel("Project name")
         }
-        // Templates sits in its own group at the right, before Save and Build. On macOS 26 the spacer
-        // gives each group its own glass; earlier systems show the three buttons together.
-        ToolbarItem(placement: .primaryAction) {
+        // Design utilities share one group before Save and Build. On macOS 26 the spacer gives the
+        // utility and document-action groups their own glass treatments.
+        ToolbarItemGroup(placement: .primaryAction) {
             Button(action: onShowTemplates) {
                 Image(systemName: "square.grid.2x2")
-                    .frame(width: 24, height: 24)
+                    .font(.system(size: 16, weight: .regular))
+                    .frame(width: 24, height: 24, alignment: .center)
             }
             .help("Choose a template without replacing your app or volume name")
+
+            Button {
+                captureScreenshot(.finderWindow)
+            } label: {
+                Image(systemName: "camera")
+                    .font(.system(size: 16, weight: .regular))
+                    .frame(width: 24, height: 24, alignment: .center)
+            }
+            .help("Capture the Finder window composite")
+            .accessibilityLabel("Capture Finder window screenshot")
+
+            Button {
+                captureScreenshot(.overallScene)
+            } label: {
+                Image(systemName: "camera.viewfinder")
+                    .font(.system(size: 16, weight: .regular))
+                    .frame(width: 24, height: 24, alignment: .center)
+            }
+            .help("Capture the 1920 × 1080 overall scene")
+            .accessibilityLabel("Capture overall scene screenshot")
         }
         if #available(macOS 26.0, *) {
             ToolbarSpacer(.fixed, placement: .primaryAction)
@@ -181,7 +228,11 @@ struct DesignerView: View {
             }
             .help("Save Design")
             Button {
-                buildSheetPresented = true
+                if document.sourceAppPath == nil || !document.hasReadableApplicationIcon {
+                    buildSheetPresented = true
+                } else {
+                    projectSession.exportDMG()
+                }
             } label: {
                 Image(systemName: "externaldrive.badge.plus")
                     .frame(width: 24, height: 24)
@@ -296,13 +347,13 @@ struct DesignerView: View {
     private var finderSidebar: some View {
         Form {
             InspectorSection("Finder View") {
-                precisionField("Icon size", value: $document.iconSize, suffix: "pt")
-                precisionField("Label size", value: $document.textSize, suffix: "pt")
+                precisionField("Icon size", value: $document.iconSize, suffix: "px")
+                precisionField("Label size", value: $document.textSize, suffix: "px")
             }
 
             InspectorSection("Window Content") {
-                precisionField("Width", value: $document.canvasWidth, suffix: "pt")
-                precisionField("Height", value: $document.canvasHeight, suffix: "pt")
+                precisionField("Width", value: $document.canvasWidth, suffix: "px")
+                precisionField("Height", value: $document.canvasHeight, suffix: "px")
             }
         }
         .formStyle(.grouped)
@@ -890,9 +941,10 @@ struct DesignerView: View {
 
     private var arrowSystemImage: String {
         switch document.arrowStyle {
-        case .curved, .handDrawn: "arrowshape.turn.up.right"
+        case .curved: "arrowshape.turn.up.right"
         case .straight: "arrow.right"
         case .elbow: "arrow.turn.right.up"
+        case .handDrawn: "arrow.up.right"
         case .none: "arrow.right.circle"
         }
     }
@@ -904,6 +956,10 @@ struct DesignerView: View {
             let scale = min(1.18, min(availableWidth / document.canvasWidth, availableHeight / (document.canvasHeight + 34)))
 
             ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: clearSelection)
+
                 WorkspaceArtboardView(
                     source: document.workspaceArtboardSource,
                     colorHex: document.workspaceArtboardColorHex,
@@ -967,6 +1023,7 @@ struct DesignerView: View {
                         resizeHandleItemID = nil
                         if !extending { document.selectedItemIDs.removeAll() }
                     },
+                    onSelectBackground: clearSelection,
                     onVolumeNameChange: { document.volumeName = $0 },
                     onCancelEditing: clearSelection,
                     onSelect: { selectCanvasItem($0, extending: NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.shift)) }
@@ -1000,7 +1057,7 @@ struct DesignerView: View {
                     sidebarPanel = .finder
                 } label: {
                     HStack(spacing: 10) {
-                        Label("\(Int(document.canvasWidth)) × \(Int(document.canvasHeight)) pt", systemImage: "rectangle.dashed")
+                        Label("\(Int(document.canvasWidth)) × \(Int(document.canvasHeight)) px", systemImage: "rectangle.dashed")
                         Rectangle()
                             .fill(Color.primary)
                             .frame(width: 1, height: 12)
@@ -1022,11 +1079,150 @@ struct DesignerView: View {
                 .onHover { sizeStatusHovered = $0 }
                 .pointingHandOnHover()
                 .help("Open Finder settings to edit window width and height")
-                .accessibilityLabel("Finder window size, \(Int(document.canvasWidth)) by \(Int(document.canvasHeight)) points, Retina two times")
+                .accessibilityLabel("Finder window size, \(Int(document.canvasWidth)) by \(Int(document.canvasHeight)) pixels, Retina two times")
                 .accessibilityHint("Opens the editable Finder width and height controls")
                 .zIndex(20)
                 .padding(.bottom, 14)
             }
+        }
+    }
+
+    private var finderWindowScreenshot: some View {
+        FinderWindowPreview(
+            style: document.style,
+            accentHex: document.accentHex,
+            volumeName: document.volumeName,
+            canvasWidth: document.canvasWidth,
+            canvasHeight: document.canvasHeight,
+            items: document.items,
+            iconSize: document.iconSize,
+            textSize: document.textSize,
+            showGrain: document.showGrain,
+            showInstruction: document.showInstruction,
+            finderBackgroundVisible: document.finderBackgroundVisible,
+            arrowVisible: document.arrowVisible,
+            arrowOpacity: document.arrowOpacity,
+            arrowBlendMode: document.arrowBlendMode,
+            arrowStyle: document.arrowStyle,
+            arrowColorHex: document.arrowColorHex,
+            arrowWidth: document.arrowWidth,
+            arrowX: document.arrowX,
+            arrowY: document.arrowY,
+            arrowCanvasWidth: document.arrowCanvasWidth,
+            arrowCanvasHeight: document.arrowCanvasHeight,
+            arrowSelected: false,
+            arrowResizeHandlesVisible: false,
+            selectedItemIDs: [],
+            resizeHandleItemID: nil,
+            finderBackgroundImage: finderBackgroundImage,
+            finderBackgroundScaleMode: document.finderBackgroundScaleMode,
+            finderBackgroundSource: document.finderBackgroundSource,
+            finderBackgroundColorHex: document.finderBackgroundColorHex,
+            finderBackgroundGradientID: document.finderBackgroundGradientID,
+            finderBackgroundWebURL: document.finderBackgroundWebURL,
+            finderPreviewAppearance: document.finderPreviewAppearance,
+            iconProvider: { item in resolvedIcons[item.id] },
+            labelBackgroundProvider: { item in effectiveFinderBackgroundHex(for: item) },
+            arrowGesture: nil,
+            arrowResizeGesture: nil,
+            itemGesture: nil,
+            resizeGesture: nil,
+            onSelectArrow: nil,
+            onVolumeNameChange: nil,
+            onCancelEditing: nil,
+            onSelect: nil
+        )
+    }
+
+    private var overallSceneScreenshot: some View {
+        let outputSize = CGSize(width: 1920, height: 1080)
+        let horizontalMargin: CGFloat = 160
+        let verticalMargin: CGFloat = 160
+        let windowScale = min(
+            (outputSize.width - horizontalMargin) / document.canvasWidth,
+            (outputSize.height - verticalMargin) / (document.canvasHeight + 34)
+        )
+
+        return ZStack {
+            WorkspaceArtboardView(
+                source: document.workspaceArtboardSource,
+                colorHex: document.workspaceArtboardColorHex,
+                gradientID: document.workspaceArtboardGradientID,
+                image: workspaceArtboardImage,
+                imageScaleMode: document.workspaceArtboardScaleMode,
+                webURL: workspaceWebURL,
+                appearance: document.workspaceArtboardAppearance
+            )
+
+            if document.workspaceGridVisible {
+                workspaceGrid
+            }
+
+            finderWindowScreenshot
+                .scaleEffect(windowScale)
+        }
+        .frame(width: outputSize.width, height: outputSize.height)
+        .clipped()
+    }
+
+    private func captureScreenshot(_ target: ScreenshotTarget) {
+        switch target {
+        case .finderWindow where document.finderBackgroundSource == .web:
+            statusMessage = "Web Finder backgrounds cannot currently be captured. Choose a template, color, gradient, or image background first."
+            return
+        case .overallScene where document.finderBackgroundSource == .web || document.workspaceArtboardSource == .web:
+            statusMessage = "Web backgrounds cannot currently be captured in scene screenshots. Choose a color, gradient, or image first."
+            return
+        default:
+            break
+        }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = screenshotFilename(for: target)
+        panel.message = target == .finderWindow
+            ? "Save the composed Finder window as a Retina PNG."
+            : "Save the workspace artboard and Finder window as a 1920 × 1080 PNG."
+
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        do {
+            let data: Data
+            switch target {
+            case .finderWindow:
+                data = try screenshotPNGData(for: finderWindowScreenshot, scale: 2)
+            case .overallScene:
+                data = try screenshotPNGData(for: overallSceneScreenshot, scale: 1)
+            }
+            try data.write(to: destination, options: .atomic)
+            statusMessage = "Saved screenshot to \(destination.lastPathComponent)."
+        } catch {
+            statusMessage = "Screenshot failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func screenshotPNGData<Content: View>(for content: Content, scale: CGFloat) throws -> Data {
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = scale
+        guard let image = renderer.nsImage,
+              let tiff = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let data = bitmap.representation(using: .png, properties: [:]) else {
+            throw ScreenshotCaptureError.renderingFailed
+        }
+        return data
+    }
+
+    private func screenshotFilename(for target: ScreenshotTarget) -> String {
+        let rawName = document.projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseName = (rawName.isEmpty ? "DMG Studio" : rawName)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        switch target {
+        case .finderWindow: return "\(baseName)-finder-window.png"
+        case .overallScene: return "\(baseName)-scene-1920x1080.png"
         }
     }
 
@@ -1113,8 +1309,8 @@ struct DesignerView: View {
         Group {
             InspectorSection("Window Content") {
                 HStack(spacing: DesignerTokens.spacingM) {
-                    precisionField("W", value: $document.canvasWidth, suffix: "pt")
-                    precisionField("H", value: $document.canvasHeight, suffix: "pt")
+                    precisionField("W", value: $document.canvasWidth, suffix: "px")
+                    precisionField("H", value: $document.canvasHeight, suffix: "px")
                 }
             }
 
@@ -1218,21 +1414,18 @@ struct DesignerView: View {
                     }
                 }
                 StudioColorPicker("Color", hex: $document.arrowColorHex)
-                precisionField("Stroke", value: $document.arrowWidth, suffix: "pt")
+                precisionField("Stroke", value: $document.arrowWidth, suffix: "px")
             }
 
             InspectorSection("Layout") {
                 HStack(spacing: DesignerTokens.spacingM) {
-                    precisionField("X", value: $document.arrowX, suffix: "pt")
-                    precisionField("Y", value: $document.arrowY, suffix: "pt")
+                    precisionField("X", value: $document.arrowX, suffix: "px")
+                    precisionField("Y", value: $document.arrowY, suffix: "px")
                 }
                 HStack(spacing: DesignerTokens.spacingM) {
-                    precisionField("W", value: $document.arrowCanvasWidth, suffix: "pt")
-                    precisionField("H", value: $document.arrowCanvasHeight, suffix: "pt")
+                    precisionField("W", value: $document.arrowCanvasWidth, suffix: "px")
+                    precisionField("H", value: $document.arrowCanvasHeight, suffix: "px")
                 }
-                Text("The arrow remains directly draggable and is baked into the DMG background.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -1288,7 +1481,7 @@ struct DesignerView: View {
                 ),
                 suffix: "%"
             )
-            precisionField("Radius", value: item.cornerRadius, suffix: "pt")
+            precisionField("Radius", value: item.cornerRadius, suffix: "px")
             Picker("Blend mode", selection: item.blendMode) {
                 ForEach(LayerBlendMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
@@ -1431,11 +1624,11 @@ struct DesignerView: View {
                     Text(weight.displayName).tag(weight)
                 }
             }
-            precisionField("Size", value: item.fontSize, suffix: "pt")
+            precisionField("Size", value: item.fontSize, suffix: "px")
 
             HStack(spacing: DesignerTokens.spacingM) {
-                precisionField("Line", value: item.lineSpacing, suffix: "pt")
-                precisionField("Tracking", value: item.letterSpacing, suffix: "pt")
+                precisionField("Line", value: item.lineSpacing, suffix: "px")
+                precisionField("Tracking", value: item.letterSpacing, suffix: "px")
             }
 
             Picker("Alignment", selection: item.textAlignment) {
@@ -1748,8 +1941,7 @@ struct DesignerView: View {
 
     private func chooseVolumeIcon() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["svg", "pdf", "png", "tiff", "tif", "jpg", "jpeg", "icns"]
-            .compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes = [UTType(filenameExtension: "icns") ?? .data]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.message = "Choose artwork for the mounted volume icon."
@@ -2592,7 +2784,9 @@ private struct BuildReadinessSheet: View {
     @State private var confirmUnsigned = false
 
     private var canUseApp: Bool {
-        selectedAppURL != nil && (signatureState == .signed || (signatureState == .unsigned && confirmUnsigned))
+        guard let selectedAppURL,
+              DesignDocument.hasReadableApplicationIcon(at: selectedAppURL) else { return false }
+        return signatureState == .signed || (signatureState == .unsigned && confirmUnsigned)
     }
 
     var body: some View {
@@ -2610,7 +2804,7 @@ private struct BuildReadinessSheet: View {
             }
 
             VStack(spacing: 0) {
-                readinessRow("Design rendered", detail: "\(Int(document.canvasWidth)) × \(Int(document.canvasHeight)) pt · Retina 2×", complete: true)
+                readinessRow("Design rendered", detail: "\(Int(document.canvasWidth)) × \(Int(document.canvasHeight)) px · Retina 2×", complete: true)
                 Divider()
                 readinessRow(
                     document.outputFilename,
@@ -2695,12 +2889,11 @@ private struct BuildReadinessSheet: View {
 
     private var applicationIconStatusRow: some View {
         let applicationItem = document.items.first(where: { $0.kind == .application })
-        if let customPath = applicationItem?.customIconPath,
-           FileManager.default.fileExists(atPath: customPath) {
+        if applicationItem?.customIconPath != nil {
             return readinessRow(
                 "Application icon",
-                detail: "Custom · \(URL(fileURLWithPath: customPath).lastPathComponent)",
-                complete: true
+                detail: "Custom Finder item icons cannot be exported; use an app bundle with a readable icon",
+                complete: false
             )
         }
         if let selectedAppURL, DesignDocument.hasReadableApplicationIcon(at: selectedAppURL) {
@@ -2711,8 +2904,8 @@ private struct BuildReadinessSheet: View {
             )
         }
         let detail = selectedAppURL == nil
-            ? "Select an app or choose a custom item icon"
-            : "No readable icon found; choose a custom item icon"
+            ? "Select an app bundle with a readable icon"
+            : "No readable bundle icon found; choose another app"
         return readinessRow("Application icon", detail: detail, complete: false)
     }
 

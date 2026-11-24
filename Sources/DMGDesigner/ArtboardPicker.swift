@@ -198,13 +198,6 @@ struct ArtboardPill: View {
                 backgroundThumbnail
                     .frame(width: 40, height: 24)
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(3)
-                            .background(Circle().fill(.black.opacity(0.35)))
-                    }
                     .overlay(ring(usesBackground))
             }
             .buttonStyle(.plain)

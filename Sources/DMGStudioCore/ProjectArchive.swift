@@ -101,11 +101,27 @@ public enum ProjectArchive {
         guard !manifest.project.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ProjectArchiveError.invalidManifest("project.name is empty.")
         }
-        guard !manifest.diskImage.volumeName.isEmpty else {
+        guard !manifest.diskImage.volumeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ProjectArchiveError.invalidManifest("diskImage.volumeName is empty.")
         }
-        guard !manifest.diskImage.outputFilename.isEmpty else {
+        guard !manifest.diskImage.outputFilename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ProjectArchiveError.invalidManifest("diskImage.outputFilename is empty.")
+        }
+        guard manifest.finder.window.width.isFinite, manifest.finder.window.width > 0,
+              manifest.finder.window.height.isFinite, manifest.finder.window.height > 0,
+              manifest.finder.window.width * manifest.finder.window.height <= 4_194_304 else {
+            throw ProjectArchiveError.invalidManifest("Finder window dimensions must be positive and no larger than 4,194,304 square pixels.")
+        }
+        guard manifest.finder.iconSize.isFinite, manifest.finder.iconSize > 0 else {
+            throw ProjectArchiveError.invalidManifest("finder.iconSize must be a positive finite number.")
+        }
+        if let textSize = manifest.finder.textSize {
+            guard textSize.isFinite, textSize > 0 else {
+                throw ProjectArchiveError.invalidManifest("finder.textSize must be a positive finite number.")
+            }
+        }
+        guard manifest.finder.items.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
+            throw ProjectArchiveError.invalidManifest("Finder item positions must be finite numbers.")
         }
         switch manifest.diskImage.format {
         case .compressedReadOnly:
@@ -135,12 +151,12 @@ public enum ProjectArchive {
     }
 
     private static func validateRelativePath(_ path: String) throws {
-        let standardized = URL(fileURLWithPath: path).standardized.path
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
         guard !path.isEmpty,
               !path.hasPrefix("/"),
               !path.hasPrefix("~"),
-              !path.split(separator: "/").contains(".."),
-              standardized != "/" else {
+              !path.hasSuffix("/"),
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
             throw ProjectArchiveError.unsafeRelativePath(path)
         }
     }
