@@ -576,6 +576,8 @@ private struct FinderBackgroundExportView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
+            Color.white
+
             if configuration.backgroundVisible ?? true {
                 FinderBackgroundView(
                     style: configuration.style,
@@ -592,8 +594,7 @@ private struct FinderBackgroundExportView: View {
                     gradientID: configuration.artboardGradientID ?? ArtboardGradient.defaultID,
                     webURL: configuration.webBackgroundURL
                 )
-            } else {
-                Color.white
+                .opacity(min(1, max(0, configuration.backgroundOpacity ?? 1)))
             }
 
             if configuration.arrowVisible ?? true, configuration.arrowStyle != .none {
@@ -637,22 +638,29 @@ private struct FinderBackgroundExportView: View {
 
     private func effectiveBackgroundHex(for item: CanvasItem) -> String {
         guard configuration.backgroundVisible ?? true else { return "FFFFFF" }
+        let backgroundHex: String
         if configuration.artboardSource == .image || configuration.artboardSource == .desktop,
            let sampled = backgroundImage?.sampledHex(
                normalizedX: item.x / max(configuration.canvasWidth, 1),
                normalizedY: item.y / max(configuration.canvasHeight, 1)
            ) {
-            return sampled
+            backgroundHex = sampled
+        } else {
+            backgroundHex = FinderBackgroundContrast.approximateHex(
+                source: configuration.artboardSource,
+                style: configuration.style,
+                colorHex: configuration.artboardColorHex,
+                gradientID: configuration.artboardGradientID ?? ArtboardGradient.defaultID,
+                x: item.x,
+                y: item.y,
+                width: configuration.canvasWidth,
+                height: configuration.canvasHeight
+            )
         }
-        return FinderBackgroundContrast.approximateHex(
-            source: configuration.artboardSource,
-            style: configuration.style,
-            colorHex: configuration.artboardColorHex,
-            gradientID: configuration.artboardGradientID ?? ArtboardGradient.defaultID,
-            x: item.x,
-            y: item.y,
-            width: configuration.canvasWidth,
-            height: configuration.canvasHeight
+        return AccessibleContrast.blendedHex(
+            foregroundHex: backgroundHex,
+            over: "FFFFFF",
+            alpha: configuration.backgroundOpacity ?? 1
         )
     }
 }

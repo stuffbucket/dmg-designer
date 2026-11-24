@@ -1,32 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
     <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2B3136"/>
-      <stop offset="1" stop-color="#181C20"/>
+      <stop offset="0" stop-color="#405FF5"/>
+      <stop offset="0.52" stop-color="#5853F3"/>
+      <stop offset="1" stop-color="#7445EE"/>
     </linearGradient>
-    <linearGradient id="driveTop" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2695FF"/>
-      <stop offset="1" stop-color="#087AF0"/>
-    </linearGradient>
-    <linearGradient id="driveBase" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#0A84FF"/>
-      <stop offset="1" stop-color="#006EE0"/>
-    </linearGradient>
-    <filter id="driveShadow" x="-30%" y="-30%" width="160%" height="180%">
-      <feDropShadow dx="0" dy="28" stdDeviation="34" flood-color="#000000" flood-opacity="0.42"/>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%">
+      <feDropShadow dx="0" dy="28" stdDeviation="34" flood-color="#1A0B54" flood-opacity="0.42"/>
     </filter>
   </defs>
 
   <rect x="54" y="54" width="916" height="916" rx="218" fill="url(#background)"/>
-  <rect x="57" y="57" width="910" height="910" rx="215" fill="none" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="6"/>
+  <g filter="url(#shadow)">
+    <rect x="354" y="290" width="316" height="36" rx="18" fill="#FFFFFF"/>
+    <rect x="318" y="344" width="388" height="36" rx="18" fill="#FFFFFF"/>
+    <rect x="278" y="410" width="468" height="330" rx="92" fill="#FFFFFF"/>
 
-  <g filter="url(#driveShadow)">
-    <path d="M304 490 L348 342 Q362 296 410 296 H614 Q662 296 676 342 L720 490 Z" fill="url(#driveTop)"/>
-    <path d="M344 370 Q354 328 408 328 H616 Q670 328 680 370" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="10" stroke-linecap="round"/>
-    <rect x="226" y="466" width="572" height="286" rx="116" fill="url(#driveBase)"/>
-    <path d="M266 506 H758" fill="none" stroke="#005FC7" stroke-width="18" stroke-linecap="round" opacity="0.88"/>
-    <path d="M292 526 H732" fill="none" stroke="#45A8FF" stroke-opacity="0.32" stroke-width="6" stroke-linecap="round"/>
-    <circle cx="680" cy="616" r="39" fill="#17314A"/>
-    <circle cx="668" cy="604" r="10" fill="#FFFFFF" opacity="0.18"/>
+    <path d="M560 470 L580 550 L660 570 L580 590 L560 670 L540 590 L460 570 L540 550 Z" fill="#5147D9"/>
+    <path d="M400 590 L412 628 L450 640 L412 652 L400 690 L388 652 L350 640 L388 628 Z" fill="#5147D9"/>
   </g>
 </svg>

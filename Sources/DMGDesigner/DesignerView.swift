@@ -988,6 +988,7 @@ struct DesignerView: View {
                     showGrain: document.showGrain,
                     showInstruction: document.showInstruction,
                     finderBackgroundVisible: document.finderBackgroundVisible,
+                    finderBackgroundOpacity: document.finderBackgroundOpacity,
                     arrowVisible: document.arrowVisible,
                     arrowOpacity: document.arrowOpacity,
                     arrowBlendMode: document.arrowBlendMode,
@@ -1100,6 +1101,7 @@ struct DesignerView: View {
             showGrain: document.showGrain,
             showInstruction: document.showInstruction,
             finderBackgroundVisible: document.finderBackgroundVisible,
+            finderBackgroundOpacity: document.finderBackgroundOpacity,
             arrowVisible: document.arrowVisible,
             arrowOpacity: document.arrowOpacity,
             arrowBlendMode: document.arrowBlendMode,
@@ -1138,10 +1140,13 @@ struct DesignerView: View {
         let outputSize = CGSize(width: 1920, height: 1080)
         let horizontalMargin: CGFloat = 160
         let verticalMargin: CGFloat = 160
-        let windowScale = min(
+        let maximumScale = min(
             (outputSize.width - horizontalMargin) / document.canvasWidth,
             (outputSize.height - verticalMargin) / (document.canvasHeight + 34)
         )
+        // Prefer an integer 2× transform for the standard window so strokes, text, and vector icons
+        // land on output pixels instead of being interpolated at an arbitrary fractional scale.
+        let windowScale = min(2, maximumScale)
 
         return ZStack {
             WorkspaceArtboardView(
@@ -1206,10 +1211,12 @@ struct DesignerView: View {
     private func screenshotPNGData<Content: View>(for content: Content, scale: CGFloat) throws -> Data {
         let renderer = ImageRenderer(content: content)
         renderer.scale = scale
-        guard let image = renderer.nsImage,
-              let tiff = image.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff),
-              let data = bitmap.representation(using: .png, properties: [:]) else {
+        guard let image = renderer.cgImage else {
+            throw ScreenshotCaptureError.renderingFailed
+        }
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        bitmap.size = NSSize(width: image.width, height: image.height)
+        guard let data = bitmap.representation(using: .png, properties: [.compressionFactor: 1]) else {
             throw ScreenshotCaptureError.renderingFailed
         }
         return data
@@ -1228,22 +1235,29 @@ struct DesignerView: View {
 
     private func effectiveFinderBackgroundHex(for item: CanvasItem) -> String {
         guard document.finderBackgroundVisible else { return "FFFFFF" }
+        let backgroundHex: String
         if document.finderBackgroundSource == .image || document.finderBackgroundSource == .desktop,
            let sampled = finderBackgroundImage?.sampledHex(
                normalizedX: item.x / max(document.canvasWidth, 1),
                normalizedY: item.y / max(document.canvasHeight, 1)
            ) {
-            return sampled
+            backgroundHex = sampled
+        } else {
+            backgroundHex = FinderBackgroundContrast.approximateHex(
+                source: document.finderBackgroundSource,
+                style: document.style,
+                colorHex: document.finderBackgroundColorHex,
+                gradientID: document.finderBackgroundGradientID,
+                x: item.x,
+                y: item.y,
+                width: document.canvasWidth,
+                height: document.canvasHeight
+            )
         }
-        return FinderBackgroundContrast.approximateHex(
-            source: document.finderBackgroundSource,
-            style: document.style,
-            colorHex: document.finderBackgroundVisible ? document.finderBackgroundColorHex : "FFFFFF",
-            gradientID: document.finderBackgroundGradientID,
-            x: item.x,
-            y: item.y,
-            width: document.canvasWidth,
-            height: document.canvasHeight
+        return AccessibleContrast.blendedHex(
+            foregroundHex: backgroundHex,
+            over: "FFFFFF",
+            alpha: document.finderBackgroundOpacity
         )
     }
 
@@ -1316,6 +1330,15 @@ struct DesignerView: View {
 
             InspectorSection("Appearance") {
                 Toggle("Visible", isOn: $document.finderBackgroundVisible)
+                precisionField(
+                    "Opacity",
+                    value: Binding(
+                        get: { document.finderBackgroundOpacity * 100 },
+                        set: { document.finderBackgroundOpacity = min(1, max(0, $0 / 100)) }
+                    ),
+                    suffix: "%"
+                )
+                .disabled(!document.finderBackgroundVisible)
             }
 
             InspectorSection("Finder Background") {

@@ -31,6 +31,7 @@ struct FinderWindowPreview: View {
     let showGrain: Bool
     let showInstruction: Bool
     var finderBackgroundVisible: Bool = true
+    var finderBackgroundOpacity: Double = 1
     var arrowVisible: Bool = true
     var arrowOpacity: Double = 1
     var arrowBlendMode: LayerBlendMode = .normal
@@ -71,6 +72,8 @@ struct FinderWindowPreview: View {
         VStack(spacing: 0) {
             titleBar
             ZStack(alignment: .topLeading) {
+                Color.white
+
                 if finderBackgroundVisible {
                     FinderBackgroundView(
                         style: style,
@@ -87,6 +90,7 @@ struct FinderWindowPreview: View {
                         gradientID: finderBackgroundGradientID,
                         webURL: finderBackgroundWebURL
                     )
+                    .opacity(min(1, max(0, finderBackgroundOpacity)))
                 }
 
                 Color.clear
@@ -137,14 +141,20 @@ struct FinderWindowPreview: View {
             .clipped()
         }
         .frame(width: canvasWidth, height: canvasHeight + 34)
-        .background(.white)
         // Preview chrome only. Finder owns the actual mounted window's shape and corner treatment.
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(.black.opacity(0.13), lineWidth: 1)
+                .strokeBorder(.black.opacity(0.13), lineWidth: 1)
         }
-        .elevation4()
+        .background {
+            // A blurred silhouette provides elevation without placing a second solid rounded
+            // rectangle behind the window, which otherwise peeks out at the corners and bottom.
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.black.opacity(0.20))
+                .blur(radius: 10)
+                .offset(y: 4)
+        }
         .environment(\.colorScheme, previewColorScheme)
     }
 
