@@ -24,14 +24,19 @@ A native macOS visual editor for designing polished drag-to-Applications disk im
 - Searchable, categorized SF Symbols picker
 - Typography controls for family, weight, size, line spacing, tracking, alignment, and fill
 - Template switching that preserves the volume name, application source, icon override, and added contents
-- Portable JSON design export
+- Self-contained `.dmgstudio` project packages with embedded design-owned assets
+- Independent native project Save/Save As and direct unsigned DMG export commands
+- Standard close/quit save handling with an optional stale-export reminder
+- Direct APFS or HFS+ DMG creation with `hdiutil` and Finder layout metadata
 - Build-readiness flow with application signature verification
 - Explicit confirmation before attaching unsigned or ad-hoc-signed applications
 - Automatic extraction of the selected application's bundled icon
 - Per-application icon overrides using SVG, PDF, PNG, TIFF, JPEG, or ICNS artwork
 - Retina-aware 660 × 400 point canvas
 
-The current milestone is the visual designer prototype. Rendering Finder metadata and creating the final DMG with `hdiutil` are the next implementation milestone.
+Projects save as versioned `.dmgstudio` directory packages. The package format and mappings for other DMG providers are documented in [Documentation/ProjectFormat.md](Documentation/ProjectFormat.md).
+
+DMG export is deliberately unsigned and unnotarized. DMG Studio does not expose signing or notarization as supported build options. Export uses the current in-memory design through temporary staging, so it never implicitly saves, renames, or clears the edited state of a project. Successful-export fingerprints are kept outside project packages in `~/Library/Application Support/DMG Studio/Export History/`.
 
 ## Build and run
 
@@ -40,12 +45,26 @@ The current milestone is the visual designer prototype. Rendering Finder metadat
 open '.build/DMG Studio.app'
 ```
 
+The packaging script produces two release artifacts: `.build/DMG Studio.app` and the separate `.build/artifacts/dmgstudio` CLI executable. Set `CONFIGURATION=release` for release builds and `CLI_OUTPUT=/path/to/dmgstudio` to choose the CLI destination.
+
 The project targets macOS 14 or newer and builds with the Swift toolchain included in Apple Command Line Tools.
+
+## CLI
+
+```sh
+dmgstudio validate Example.dmgstudio
+dmgstudio inspect Example.dmgstudio
+dmgstudio build Example.dmgstudio --output Example.dmg
+dmgstudio build Example.dmgstudio --output Example.dmg --app /path/to/Example.app
+```
+
+The CLI reads the same manifest and uses the same builder as the GUI. Errors return a nonzero exit status and progress is written to standard error.
 
 ## Development
 
 ```sh
 swift build
+swift test
 ```
 
-The repository includes model tests for Xcode environments with XCTest available. This machine currently has Command Line Tools rather than full Xcode, so `swift test` cannot load XCTest locally.
+The model and core tests require XCTest. On Command Line Tools installations where XCTest is unavailable, `swift test` cannot compile the test targets; `swift build` and CLI smoke commands remain available.

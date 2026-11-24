@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIGURATION="${CONFIGURATION:-debug}"
 OUTPUT="${1:-$ROOT/.build/DMG Studio.app}"
+CLI_OUTPUT="${CLI_OUTPUT:-$ROOT/.build/artifacts/dmgstudio}"
 
 cd "$ROOT"
 swift build -c "$CONFIGURATION"
@@ -21,4 +22,10 @@ swift "$ROOT/scripts/render-icon.swift" "$ROOT/Resources/AppIcon.svg" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$OUTPUT/Contents/Resources/AppIcon.icns"
 
 codesign --force --sign - --timestamp=none "$OUTPUT" >/dev/null
-printf '%s\n' "$OUTPUT"
+
+mkdir -p "$(dirname "$CLI_OUTPUT")"
+cp "$BIN_DIR/dmgstudio" "$CLI_OUTPUT"
+chmod +x "$CLI_OUTPUT"
+codesign --force --sign - --timestamp=none "$CLI_OUTPUT" >/dev/null
+
+printf '%s\n' "$OUTPUT" "$CLI_OUTPUT"

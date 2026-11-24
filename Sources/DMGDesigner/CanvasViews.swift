@@ -30,6 +30,10 @@ struct FinderWindowPreview: View {
     let textSize: Double
     let showGrain: Bool
     let showInstruction: Bool
+    var finderBackgroundVisible: Bool = true
+    var arrowVisible: Bool = true
+    var arrowOpacity: Double = 1
+    var arrowBlendMode: LayerBlendMode = .normal
     let arrowStyle: ArrowStyle
     let arrowColorHex: String
     let arrowWidth: Double
@@ -38,15 +42,18 @@ struct FinderWindowPreview: View {
     let arrowCanvasWidth: Double
     let arrowCanvasHeight: Double
     let arrowSelected: Bool
+    var arrowResizeHandlesVisible: Bool = false
     let selectedItemIDs: Set<UUID>
-    var backgroundImage: NSImage? = nil
-    var backgroundScaleMode: ImageScaleMode = .fill
-    var artboardSource: ArtboardSource = .template
-    var artboardColorHex: String = "F2F1EE"
-    var webBackgroundURL: String = ""
-    var previewAppearance: PreviewAppearance = .system
-    var windowCornerRadius: Double = 16
+    var resizeHandleItemID: UUID? = nil
+    var finderBackgroundImage: NSImage? = nil
+    var finderBackgroundScaleMode: ImageScaleMode = .fill
+    var finderBackgroundSource: FinderBackgroundSource = .template
+    var finderBackgroundColorHex: String = "F2F1EE"
+    var finderBackgroundGradientID: String = ArtboardGradient.defaultID
+    var finderBackgroundWebURL: String = ""
+    var finderPreviewAppearance: PreviewAppearance = .system
     var iconProvider: ((CanvasItem) -> NSImage?)? = nil
+    var labelBackgroundProvider: ((CanvasItem) -> String)? = nil
     var arrowGesture: AnyGesture<DragGesture.Value>? = nil
     var arrowResizeGesture: ((ResizeHandle) -> AnyGesture<DragGesture.Value>)? = nil
     var itemGesture: ((CanvasItem) -> AnyGesture<DragGesture.Value>)?
@@ -56,29 +63,35 @@ struct FinderWindowPreview: View {
     var onCancelEditing: (() -> Void)? = nil
     var onSelect: ((UUID) -> Void)?
 
+    @State private var hoveredItemID: UUID?
+    @State private var arrowHovered = false
+
     var body: some View {
         VStack(spacing: 0) {
             titleBar
             ZStack(alignment: .topLeading) {
-                DesignerBackground(
-                    style: style,
-                    accentHex: accentHex,
-                    volumeName: volumeName,
-                    canvasWidth: canvasWidth,
-                    canvasHeight: canvasHeight,
-                    showGrain: showGrain,
-                    showInstruction: showInstruction,
-                    customImage: backgroundImage,
-                    imageScaleMode: backgroundScaleMode,
-                    artboardSource: artboardSource,
-                    artboardColorHex: artboardColorHex,
-                    webURL: webBackgroundURL
-                )
+                if finderBackgroundVisible {
+                    FinderBackgroundView(
+                        style: style,
+                        accentHex: accentHex,
+                        volumeName: volumeName,
+                        canvasWidth: canvasWidth,
+                        canvasHeight: canvasHeight,
+                        showGrain: showGrain,
+                        showInstruction: showInstruction,
+                        customImage: finderBackgroundImage,
+                        imageScaleMode: finderBackgroundScaleMode,
+                        source: finderBackgroundSource,
+                        colorHex: finderBackgroundColorHex,
+                        gradientID: finderBackgroundGradientID,
+                        webURL: finderBackgroundWebURL
+                    )
+                }
 
                 installArrow
 
                 ForEach(items) { item in
-                    if !item.isInstallInstruction || showInstruction {
+                    if item.isVisible && (!item.isInstallInstruction || showInstruction) {
                         let itemWidth = item.kind.isArtwork ? max(item.width, 24) + 12 : (item.width > 0 ? item.width : iconSize) + 48
                         let itemHeight = item.kind.isArtwork ? max(item.height, 24) + 12 : (item.height > 0 ? item.height : iconSize) + textSize + 34
                         ZStack {
@@ -87,20 +100,30 @@ struct FinderWindowPreview: View {
                                 size: iconSize,
                                 textSize: textSize,
                                 isSelected: selectedItemIDs.contains(item.id),
-                                appIcon: iconProvider?(item)
+                                isHovered: hoveredItemID == item.id,
+                                appIcon: iconProvider?(item),
+                                backgroundHex: labelBackgroundProvider?(item) ?? backgroundHex(atX: item.x, y: item.y)
                             )
                             .frame(width: itemWidth, height: itemHeight)
                             .contentShape(Rectangle())
                             .onTapGesture { onSelect?(item.id) }
+                            .onHover { hovering in
+                                hoveredItemID = hovering ? item.id : (hoveredItemID == item.id ? nil : hoveredItemID)
+                            }
                             .applyGesture(itemGesture?(item))
 
-                            if selectedItemIDs.count == 1, selectedItemIDs.contains(item.id), let resizeGesture {
-                                ResizeHandles(item: item, gestureProvider: resizeGesture)
+                            if resizeHandleItemID == item.id, let resizeGesture {
+                                ResizeHandles(
+                                    item: item,
+                                    contrastHex: AccessibleContrast.foregroundHex(backgroundHex: labelBackgroundProvider?(item) ?? backgroundHex(atX: item.x, y: item.y)),
+                                    gestureProvider: resizeGesture
+                                )
                                     .frame(width: itemWidth, height: itemHeight)
                             }
                         }
                         .frame(width: itemWidth, height: itemHeight)
                         .position(x: item.x, y: item.y)
+                        .blendMode(item.blendMode.swiftUIValue)
                         .zIndex(item.zIndex)
                     }
                 }
@@ -110,17 +133,31 @@ struct FinderWindowPreview: View {
         }
         .frame(width: canvasWidth, height: canvasHeight + 34)
         .background(.white)
-        .clipShape(RoundedRectangle(cornerRadius: windowCornerRadius, style: .continuous))
+        // Preview chrome only. Finder owns the actual mounted window's shape and corner treatment.
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: windowCornerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(.black.opacity(0.13), lineWidth: 1)
         }
         .shadow(color: .black.opacity(0.16), radius: 24, y: 12)
         .environment(\.colorScheme, previewColorScheme)
     }
 
+    private func backgroundHex(atX x: Double, y: Double) -> String {
+        FinderBackgroundContrast.approximateHex(
+            source: finderBackgroundSource,
+            style: style,
+            colorHex: finderBackgroundColorHex,
+            gradientID: finderBackgroundGradientID,
+            x: x,
+            y: y,
+            width: canvasWidth,
+            height: canvasHeight
+        )
+    }
+
     private var previewColorScheme: ColorScheme {
-        switch previewAppearance {
+        switch finderPreviewAppearance {
         case .light: .light
         case .dark: .dark
         case .system: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
@@ -130,7 +167,7 @@ struct FinderWindowPreview: View {
     private var titleBar: some View {
         ZStack {
             Rectangle()
-                .fill(Color(nsColor: .windowBackgroundColor).opacity(0.96))
+                .fill(Color(hex: titleBarBackgroundHex))
             if let onVolumeNameChange {
                 DraftTextField(
                     title: "Volume name",
@@ -140,12 +177,12 @@ struct FinderWindowPreview: View {
                     onCancel: { onCancelEditing?() }
                 )
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(hex: titleBarForegroundHex))
                 .frame(maxWidth: 260)
             } else {
                 Text(volumeName)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color(hex: titleBarForegroundHex))
             }
             HStack(spacing: 8) {
                 Circle().fill(Color(red: 1, green: 0.37, blue: 0.34))
@@ -157,12 +194,19 @@ struct FinderWindowPreview: View {
             .padding(.horizontal, 14)
         }
         .frame(height: 34)
-        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private var titleBarBackgroundHex: String {
+        previewColorScheme == .dark ? "292A2D" : "F1F1F2"
+    }
+
+    private var titleBarForegroundHex: String {
+        AccessibleContrast.foregroundHex(backgroundHex: titleBarBackgroundHex)
     }
 
     @ViewBuilder
     private var installArrow: some View {
-        if arrowStyle != .none {
+        if arrowVisible && arrowStyle != .none {
             ZStack {
                 InstallArrowShape(style: arrowStyle)
                     .stroke(
@@ -172,17 +216,28 @@ struct FinderWindowPreview: View {
                     .padding(8)
                     .contentShape(Rectangle())
                     .onTapGesture { onSelectArrow?() }
+                    .onHover { arrowHovered = $0 }
                     .applyGesture(arrowGesture)
-                if arrowSelected, let arrowResizeGesture {
-                    HandleOverlay(gestureProvider: arrowResizeGesture)
+                if arrowResizeHandlesVisible, let arrowResizeGesture {
+                    HandleOverlay(
+                        contrastHex: AccessibleContrast.foregroundHex(backgroundHex: backgroundHex(atX: arrowX, y: arrowY)),
+                        gestureProvider: arrowResizeGesture
+                    )
                 }
             }
             .frame(width: arrowCanvasWidth + 16, height: arrowCanvasHeight + 16)
             .overlay {
                 RoundedRectangle(cornerRadius: 7)
-                    .stroke(arrowSelected ? Color.accentColor : .clear, lineWidth: 2)
+                    .stroke(
+                        arrowSelected || arrowHovered
+                            ? Color(hex: AccessibleContrast.foregroundHex(backgroundHex: backgroundHex(atX: arrowX, y: arrowY)))
+                            : .clear,
+                        lineWidth: 1
+                    )
             }
             .position(x: arrowX, y: arrowY)
+            .opacity(arrowOpacity)
+            .blendMode(arrowBlendMode.swiftUIValue)
         }
     }
 }
@@ -200,23 +255,25 @@ private extension View {
 
 private struct ResizeHandles: View {
     let item: CanvasItem
+    let contrastHex: String
     let gestureProvider: (CanvasItem, ResizeHandle) -> AnyGesture<DragGesture.Value>
 
     var body: some View {
-        HandleOverlay { handle in gestureProvider(item, handle) }
+        HandleOverlay(contrastHex: contrastHex) { handle in gestureProvider(item, handle) }
     }
 }
 
 private struct HandleOverlay: View {
+    let contrastHex: String
     let gestureProvider: (ResizeHandle) -> AnyGesture<DragGesture.Value>
 
     var body: some View {
         GeometryReader { proxy in
             ForEach(ResizeHandle.allCases, id: \.self) { handle in
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(.white)
-                    .overlay { RoundedRectangle(cornerRadius: 2).stroke(Color.accentColor, lineWidth: 1.5) }
-                    .frame(width: 8, height: 8)
+                    .fill(Color(hex: contrastHex == AccessibleContrast.lightForegroundHex ? AccessibleContrast.darkForegroundHex : AccessibleContrast.lightForegroundHex))
+                    .overlay { RoundedRectangle(cornerRadius: 2).stroke(Color(hex: contrastHex), lineWidth: 1) }
+                    .frame(width: 7, height: 7)
                     .contentShape(Rectangle().inset(by: -6))
                     .position(handle.point(in: proxy.size))
                     .gesture(gestureProvider(handle))
@@ -280,7 +337,9 @@ struct InstallerItemView: View {
     let size: Double
     let textSize: Double
     let isSelected: Bool
+    let isHovered: Bool
     let appIcon: NSImage?
+    let backgroundHex: String
 
     var body: some View {
         Group {
@@ -306,7 +365,10 @@ struct InstallerItemView: View {
 
     private var selectionBorder: some View {
         RoundedRectangle(cornerRadius: 10)
-            .stroke(isSelected ? Color.accentColor : .clear, lineWidth: 2)
+            .stroke(
+                isSelected || isHovered ? Color(hex: boundaryHex) : .clear,
+                lineWidth: 1
+            )
     }
 
     @ViewBuilder
@@ -314,7 +376,8 @@ struct InstallerItemView: View {
         let label = Text(item.label)
             .font(.system(size: textSize, weight: .medium))
             .lineLimit(1)
-            .foregroundStyle(Color(hex: item.labelTextHex))
+            .minimumScaleFactor(0.75)
+            .foregroundStyle(Color(hex: labelForegroundHex))
 
         switch item.labelBackdrop {
         case .none:
@@ -347,14 +410,14 @@ struct InstallerItemView: View {
                 .fontWeight(item.fontWeight.fontWeight)
                 .tracking(item.letterSpacing)
                 .lineSpacing(item.lineSpacing)
-                .foregroundStyle(Color(hex: item.labelTextHex))
+                .foregroundStyle(Color(hex: labelForegroundHex))
                 .multilineTextAlignment(item.textAlignment.textAlignment)
                 .frame(maxWidth: .infinity, alignment: textFrameAlignment)
         case .symbol:
             Image(systemName: item.symbolName)
                 .resizable()
                 .scaledToFit()
-                .foregroundStyle(Color(hex: item.labelTextHex))
+                .foregroundStyle(Color(hex: labelForegroundHex))
                 .padding(10)
         case .shape:
             RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous)
@@ -392,6 +455,24 @@ struct InstallerItemView: View {
         }
     }
 
+    private var effectiveLabelBackgroundHex: String {
+        guard item.labelBackdrop != .none else { return backgroundHex }
+        return AccessibleContrast.blendedHex(
+            foregroundHex: item.labelBackdropHex,
+            over: backgroundHex,
+            alpha: 0.88
+        )
+    }
+
+    private var labelForegroundHex: String {
+        guard item.labelTextColorIsAutomatic else { return item.labelTextHex }
+        return AccessibleContrast.foregroundHex(backgroundHex: effectiveLabelBackgroundHex)
+    }
+
+    private var boundaryHex: String {
+        AccessibleContrast.foregroundHex(backgroundHex: backgroundHex)
+    }
+
     @ViewBuilder
     private var icon: some View {
         switch item.kind {
@@ -403,6 +484,22 @@ struct InstallerItemView: View {
                     .scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous))
                     .shadow(color: .black.opacity(0.22), radius: 7, y: 4)
+            } else if item.sourcePath == nil {
+                RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.21, green: 0.34, blue: 0.95), Color(red: 0.49, green: 0.29, blue: 0.96)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay {
+                        Image(systemName: "sparkles.rectangle.stack.fill")
+                            .font(.system(size: size * 0.42, weight: .semibold))
+                            .foregroundStyle(Color(hex: AccessibleContrast.lightForegroundHex))
+                    }
+                    .shadow(color: .black.opacity(0.22), radius: 7, y: 4)
+                    .accessibilityLabel("Application not selected")
             } else {
                 RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
                     .fill(
@@ -445,7 +542,110 @@ struct InstallerItemView: View {
     }
 }
 
-struct DesignerBackground: View {
+/// The editor-only visual workspace behind the Finder mockup. Nothing drawn here is part of the
+/// Finder background or the generated disk image.
+struct WorkspaceArtboardView: View {
+    let source: WorkspaceArtboardSource
+    let colorHex: String
+    let gradientID: String
+    let image: NSImage?
+    let imageScaleMode: ImageScaleMode
+    let webURL: URL?
+    let appearance: PreviewAppearance
+    var onWebLoadingChange: (Bool) -> Void = { _ in }
+    var onWebFailure: (Error) -> Void = { _ in }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                Color(hex: colorHex)
+                content(size: proxy.size)
+                appearanceOverlay
+            }
+        }
+        .environment(\.colorScheme, colorScheme)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func content(size: CGSize) -> some View {
+        switch source {
+        case .color:
+            EmptyView()
+        case .gradient:
+            ArtboardGradientView(gradient: ArtboardGradient.preset(id: gradientID))
+        case .image, .desktop:
+            if let image {
+                ScaledBackgroundImage(image: image, mode: imageScaleMode, size: size)
+            }
+        case .web:
+            if let webURL {
+                WebBackgroundView(
+                    url: webURL,
+                    appearance: appearance,
+                    onLoadingChange: onWebLoadingChange,
+                    onFailure: onWebFailure
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var appearanceOverlay: some View {
+        switch colorScheme {
+        case .light:
+            Color.white.opacity(0.10)
+                .blendMode(.softLight)
+        case .dark:
+            Color.black.opacity(0.24)
+                .blendMode(.multiply)
+        @unknown default:
+            EmptyView()
+        }
+    }
+
+    private var colorScheme: ColorScheme {
+        switch appearance {
+        case .light: .light
+        case .dark: .dark
+        case .system: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
+        }
+    }
+}
+
+private struct ScaledBackgroundImage: View {
+    let image: NSImage
+    let mode: ImageScaleMode
+    let size: CGSize
+
+    @ViewBuilder
+    var body: some View {
+        switch mode {
+        case .fill, .crop:
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFill()
+                .frame(width: size.width, height: size.height)
+                .clipped()
+        case .fit:
+            Color.black.opacity(0.06)
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: size.width, height: size.height)
+        case .tile:
+            Image(nsImage: image)
+                .resizable(resizingMode: .tile)
+                .frame(width: size.width, height: size.height)
+                .clipped()
+        }
+    }
+}
+
+struct FinderBackgroundView: View {
     let style: BackgroundStyle
     let accentHex: String
     let volumeName: String
@@ -455,39 +655,56 @@ struct DesignerBackground: View {
     let showInstruction: Bool
     let customImage: NSImage?
     let imageScaleMode: ImageScaleMode
-    let artboardSource: ArtboardSource
-    let artboardColorHex: String
+    let source: FinderBackgroundSource
+    let colorHex: String
+    var gradientID: String = ArtboardGradient.defaultID
     let webURL: String
 
     private var accent: Color { Color(hex: accentHex) }
 
+    private func generatedForeground(atX x: Double, y: Double, preferredHex: String? = nil) -> Color {
+        let background = FinderBackgroundContrast.approximateHex(
+            source: source,
+            style: style,
+            colorHex: colorHex,
+            gradientID: gradientID,
+            x: x,
+            y: y,
+            width: canvasWidth,
+            height: canvasHeight
+        )
+        return Color(hex: AccessibleContrast.foregroundHex(backgroundHex: background, preferredHex: preferredHex))
+    }
+
     var body: some View {
         ZStack {
-            artboard
+            finderBackground
             if showGrain { GrainOverlay().opacity(0.15) }
         }
         .frame(width: canvasWidth, height: canvasHeight)
     }
 
     @ViewBuilder
-    private var artboard: some View {
-        switch artboardSource {
+    private var finderBackground: some View {
+        switch source {
         case .template:
             base
             artwork
         case .color:
-            Color(hex: artboardColorHex)
+            Color(hex: colorHex)
+        case .gradient:
+            ArtboardGradientView(gradient: ArtboardGradient.preset(id: gradientID))
         case .image, .desktop:
             if let customImage {
                 customBackground(customImage)
             } else {
-                Color(hex: artboardColorHex)
+                Color(hex: colorHex)
             }
         case .web:
             if let url = URL(string: webURL), !webURL.isEmpty {
                 WebBackgroundView(url: url)
             } else {
-                Color(hex: artboardColorHex)
+                Color(hex: colorHex)
             }
         }
     }
@@ -559,23 +776,24 @@ struct DesignerBackground: View {
                     VStack(alignment: .leading, spacing: 9) {
                         Text(volumeName)
                             .font(.system(size: 31, weight: .bold, design: .rounded))
-                        Rectangle().fill(.black.opacity(0.55)).frame(height: 1)
+                            .foregroundStyle(generatedForeground(atX: 380, y: 58))
+                        Rectangle().fill(generatedForeground(atX: 380, y: 90)).frame(height: 1)
                             .overlay(alignment: .leading) {
                                 Diamond().fill(accent).frame(width: 12, height: 12)
                             }
                         Text("OPEN  ·  DRAG  ·  DONE")
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(generatedForeground(atX: 380, y: 112))
                     }
                     .padding(.top, 38)
                     .padding(.horizontal, 30)
                     if showInstruction {
                         VStack(spacing: 8) {
-                            Rectangle().fill(.black.opacity(0.42)).frame(height: 1)
+                            Rectangle().fill(generatedForeground(atX: 380, y: 345)).frame(height: 1)
                             Text("DRAG ONTO APPLICATIONS TO INSTALL")
                                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                                 .tracking(1.7)
-                                .foregroundStyle(.black.opacity(0.58))
+                                .foregroundStyle(generatedForeground(atX: 430, y: 370))
                         }
                         .padding(.horizontal, 30)
                         .padding(.bottom, 25)
@@ -597,7 +815,7 @@ struct DesignerBackground: View {
                     Text("MOVE TO APPLICATIONS")
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .tracking(2.2)
-                        .foregroundStyle(.white.opacity(0.72))
+                        .foregroundStyle(generatedForeground(atX: canvasWidth / 2, y: canvasHeight / 2 + 160, preferredHex: "FFFFFF"))
                         .offset(y: 160)
                 }
             }
@@ -608,11 +826,13 @@ struct DesignerBackground: View {
                     Text("INSTALLATION")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .tracking(2)
+                        .foregroundStyle(generatedForeground(atX: 150, y: 42))
                     Text(volumeName.uppercased())
                         .font(.system(size: 34, weight: .black, design: .serif))
+                        .foregroundStyle(generatedForeground(atX: 180, y: 80))
                     Text("A simple move from here to there.")
                         .font(.system(size: 13, design: .serif))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(generatedForeground(atX: 180, y: 122))
                 }
                 .padding(.leading, 72)
                 .padding(.top, 34)
@@ -621,6 +841,7 @@ struct DesignerBackground: View {
                     Text("01  OPEN    02  DRAG    03  LAUNCH")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .tracking(1.2)
+                        .foregroundStyle(generatedForeground(atX: 220, y: 372))
                         .offset(x: 72, y: 362)
                 }
             }
@@ -633,7 +854,7 @@ struct DesignerBackground: View {
                 if showInstruction {
                     Text("Drag your app to Applications")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(generatedForeground(atX: canvasWidth / 2, y: canvasHeight / 2 + 158))
                         .offset(y: 158)
                 }
             }
@@ -775,19 +996,82 @@ struct GrainOverlay: View {
     }
 }
 
+private final class BackgroundWebView: WKWebView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 private struct WebBackgroundView: NSViewRepresentable {
     let url: URL
+    var appearance: PreviewAppearance = .system
+    var onLoadingChange: (Bool) -> Void = { _ in }
+    var onFailure: (Error) -> Void = { _ in }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        let view = BackgroundWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = context.coordinator
         view.setValue(false, forKey: "drawsBackground")
-        view.load(URLRequest(url: url))
+        updateAppearance(of: view)
+        context.coordinator.load(url, in: view)
         return view
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        if view.url != url { view.load(URLRequest(url: url)) }
+        context.coordinator.parent = self
+        updateAppearance(of: view)
+        context.coordinator.load(url, in: view)
+    }
+
+    private func updateAppearance(of view: WKWebView) {
+        switch appearance {
+        case .light: view.appearance = NSAppearance(named: .aqua)
+        case .dark: view.appearance = NSAppearance(named: .darkAqua)
+        case .system: view.appearance = nil
+        }
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var parent: WebBackgroundView
+        private var requestedURL: URL?
+
+        init(parent: WebBackgroundView) {
+            self.parent = parent
+        }
+
+        func load(_ url: URL, in view: WKWebView) {
+            guard requestedURL != url else { return }
+            requestedURL = url
+            view.load(URLRequest(url: url))
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            parent.onLoadingChange(true)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            parent.onLoadingChange(false)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            didFailProvisionalNavigation navigation: WKNavigation!,
+            withError error: Error
+        ) {
+            report(error)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            report(error)
+        }
+
+        private func report(_ error: Error) {
+            parent.onLoadingChange(false)
+            parent.onFailure(error)
+        }
     }
 }

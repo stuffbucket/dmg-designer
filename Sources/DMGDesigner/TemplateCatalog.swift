@@ -86,7 +86,7 @@ enum TemplateCatalog {
         applicationsY: Double
     ) -> [CanvasItem] {
         [
-            CanvasItem(kind: .application, label: "Your App", x: appX, y: appY),
+            CanvasItem(kind: .application, label: "Choose Application", x: appX, y: appY),
             CanvasItem(kind: .applicationsLink, label: "Applications", x: applicationsX, y: applicationsY)
         ]
     }
