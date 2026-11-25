@@ -223,11 +223,11 @@ struct FinderWindowPreview: View {
     private var installArrow: some View {
         if arrowVisible && arrowStyle != .none {
             ZStack {
-                InstallArrowShape(style: arrowStyle)
-                    .stroke(
-                        Color(hex: arrowColorHex),
-                        style: StrokeStyle(lineWidth: arrowWidth, lineCap: .round, lineJoin: .round)
-                    )
+                InstallArrowView(
+                    style: arrowStyle,
+                    color: Color(hex: arrowColorHex),
+                    lineWidth: arrowWidth
+                )
                     .padding(8)
                     .contentShape(Rectangle())
                     .onTapGesture { onSelectArrow?() }
@@ -297,48 +297,132 @@ private struct HandleOverlay: View {
     }
 }
 
-struct InstallArrowShape: Shape {
+/// Draws the shaft and head separately so thick strokes remain clean and the head follows the
+/// final tangent of every route. SwiftUI's built-in `Canvas` keeps the result vector-based in PNGs.
+struct InstallArrowView: View {
     let style: ArrowStyle
+    let color: Color
+    let lineWidth: Double
 
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let midY = rect.midY
-        let tip = CGPoint(x: rect.maxX - 8, y: midY)
-
-        switch style {
-        case .curved:
-            path.move(to: CGPoint(x: 2, y: midY))
-            path.addCurve(
-                to: tip,
-                control1: CGPoint(x: rect.width * 0.32, y: 2),
-                control2: CGPoint(x: rect.width * 0.58, y: rect.maxY - 2)
+    var body: some View {
+        Canvas { context, size in
+            let renderedWidth = min(12, min(max(1, lineWidth), max(1, min(size.width, size.height) * 0.28)))
+            let geometry = InstallArrowGeometry(style: style, size: size, lineWidth: renderedWidth)
+            context.stroke(
+                geometry.shaft,
+                with: .color(color),
+                style: StrokeStyle(lineWidth: renderedWidth, lineCap: .round, lineJoin: .round)
             )
+            context.fill(geometry.head, with: .color(color))
+        }
+    }
+}
+
+private struct InstallArrowGeometry {
+    let shaft: Path
+    let head: Path
+
+    init(style: ArrowStyle, size: CGSize, lineWidth: CGFloat) {
+        guard style != .none, size.width > 8, size.height > 8 else {
+            shaft = Path()
+            head = Path()
+            return
+        }
+
+        let padding = max(2, lineWidth * 0.55)
+        let headLength = min(size.width * 0.24, 14 + min(lineWidth, 14) * 0.9)
+        let headWidth = min(size.height * 0.72, 12 + min(lineWidth, 14) * 1.15)
+
+        let tip: CGPoint
+        let finalDirection: CGVector
+        switch style {
         case .straight:
-            path.move(to: CGPoint(x: 2, y: midY))
-            path.addLine(to: tip)
+            tip = CGPoint(x: size.width - padding, y: size.height * 0.50)
+            finalDirection = CGVector(dx: 1, dy: 0)
+        case .curved:
+            tip = CGPoint(x: size.width - padding, y: size.height * 0.64)
+            finalDirection = CGVector(dx: 1, dy: 0)
         case .elbow:
-            path.move(to: CGPoint(x: 2, y: rect.height * 0.28))
-            path.addLine(to: CGPoint(x: rect.width * 0.52, y: rect.height * 0.28))
-            path.addQuadCurve(to: CGPoint(x: rect.width * 0.62, y: midY), control: CGPoint(x: rect.width * 0.62, y: rect.height * 0.28))
-            path.addLine(to: tip)
+            tip = CGPoint(x: size.width - padding, y: size.height * 0.74)
+            finalDirection = CGVector(dx: 1, dy: 0)
         case .handDrawn:
-            // A single, pronounced upward sweep kept distinct from the curved S-shape.
-            path.move(to: CGPoint(x: 2, y: rect.height * 0.72))
-            path.addCurve(
-                to: tip,
-                control1: CGPoint(x: rect.width * 0.26, y: rect.height * 0.02),
-                control2: CGPoint(x: rect.width * 0.68, y: rect.height * 0.04)
+            tip = CGPoint(x: size.width - padding, y: size.height * 0.28)
+            finalDirection = CGVector(dx: 1, dy: -0.34)
+        case .none:
+            shaft = Path()
+            head = Path()
+            return
+        }
+
+        let direction = Self.normalized(finalDirection)
+        let base = Self.offset(tip, by: Self.scaled(direction, by: -headLength))
+
+        var shaftPath = Path()
+        switch style {
+        case .straight:
+            shaftPath.move(to: CGPoint(x: padding, y: tip.y))
+            shaftPath.addLine(to: base)
+        case .curved:
+            let start = CGPoint(x: padding, y: size.height * 0.64)
+            shaftPath.move(to: start)
+            shaftPath.addCurve(
+                to: base,
+                control1: CGPoint(x: size.width * 0.28, y: size.height * 0.05),
+                control2: CGPoint(x: base.x - size.width * 0.26, y: base.y)
+            )
+        case .elbow:
+            let startY = size.height * 0.24
+            let endY = base.y
+            let bendX = size.width * 0.54
+            let radius = min(size.width * 0.07, abs(endY - startY) * 0.30)
+            shaftPath.move(to: CGPoint(x: padding, y: startY))
+            shaftPath.addLine(to: CGPoint(x: bendX - radius, y: startY))
+            shaftPath.addQuadCurve(
+                to: CGPoint(x: bendX, y: startY + radius),
+                control: CGPoint(x: bendX, y: startY)
+            )
+            shaftPath.addLine(to: CGPoint(x: bendX, y: endY - radius))
+            shaftPath.addQuadCurve(
+                to: CGPoint(x: bendX + radius, y: endY),
+                control: CGPoint(x: bendX, y: endY)
+            )
+            shaftPath.addLine(to: base)
+        case .handDrawn:
+            let start = CGPoint(x: padding, y: size.height * 0.78)
+            shaftPath.move(to: start)
+            shaftPath.addCurve(
+                to: base,
+                control1: CGPoint(x: size.width * 0.30, y: size.height * 0.92),
+                control2: Self.offset(base, by: Self.scaled(direction, by: -size.width * 0.28))
             )
         case .none:
             break
         }
 
-        if style != .none {
-            path.move(to: CGPoint(x: tip.x - 12, y: tip.y - 9))
-            path.addLine(to: tip)
-            path.addLine(to: CGPoint(x: tip.x - 12, y: tip.y + 9))
-        }
-        return path
+        let normal = CGVector(dx: -direction.dy, dy: direction.dx)
+        let upperBase = Self.offset(base, by: Self.scaled(normal, by: headWidth / 2))
+        let lowerBase = Self.offset(base, by: Self.scaled(normal, by: -headWidth / 2))
+        var headPath = Path()
+        headPath.move(to: tip)
+        headPath.addLine(to: upperBase)
+        headPath.addLine(to: lowerBase)
+        headPath.closeSubpath()
+
+        shaft = shaftPath
+        head = headPath
+    }
+
+    private static func normalized(_ vector: CGVector) -> CGVector {
+        let length = max(0.0001, hypot(vector.dx, vector.dy))
+        return CGVector(dx: vector.dx / length, dy: vector.dy / length)
+    }
+
+    private static func scaled(_ vector: CGVector, by scale: CGFloat) -> CGVector {
+        CGVector(dx: vector.dx * scale, dy: vector.dy * scale)
+    }
+
+    private static func offset(_ point: CGPoint, by vector: CGVector) -> CGPoint {
+        CGPoint(x: point.x + vector.dx, y: point.y + vector.dy)
     }
 }
 

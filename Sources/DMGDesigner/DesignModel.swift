@@ -94,7 +94,7 @@ enum ArrowStyle: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var displayName: String {
         switch self {
-        case .curved: "Curved"
+        case .curved: "Arc"
         case .straight: "Straight"
         case .elbow: "Elbow"
         case .handDrawn: "Swoosh"

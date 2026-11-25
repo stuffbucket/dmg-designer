@@ -598,11 +598,11 @@ private struct FinderBackgroundExportView: View {
             }
 
             if configuration.arrowVisible ?? true, configuration.arrowStyle != .none {
-                InstallArrowShape(style: configuration.arrowStyle)
-                    .stroke(
-                        Color(hex: configuration.arrowColorHex),
-                        style: StrokeStyle(lineWidth: configuration.arrowWidth, lineCap: .round, lineJoin: .round)
-                    )
+                InstallArrowView(
+                    style: configuration.arrowStyle,
+                    color: Color(hex: configuration.arrowColorHex),
+                    lineWidth: configuration.arrowWidth
+                )
                     .padding(8)
                     .frame(width: configuration.arrowCanvasWidth + 16, height: configuration.arrowCanvasHeight + 16)
                     .position(x: configuration.arrowX, y: configuration.arrowY)

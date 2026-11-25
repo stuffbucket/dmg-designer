@@ -1437,7 +1437,14 @@ struct DesignerView: View {
                     }
                 }
                 StudioColorPicker("Color", hex: $document.arrowColorHex)
-                precisionField("Stroke", value: $document.arrowWidth, suffix: "px")
+                precisionField(
+                    "Stroke",
+                    value: Binding(
+                        get: { document.arrowWidth },
+                        set: { document.arrowWidth = min(12, max(1, $0)) }
+                    ),
+                    suffix: "px"
+                )
             }
 
             InspectorSection("Layout") {
