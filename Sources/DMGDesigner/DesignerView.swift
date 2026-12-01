@@ -31,16 +31,15 @@ struct DesignerView: View {
 
     @State private var mutations: DocumentMutationCoordinator
     @State private var selection: EditorSelectionState
+    @State private var assets: DesignerAssetStore
     @State private var sidebarWidth: CGFloat = 220
     @State private var inspectorWidth: CGFloat = 320
     @State private var dragOrigins: [UUID: CGPoint] = [:]
     @State private var buildSheetPresented = false
     @State private var statusMessage: String?
-    @State private var resolvedIcons: [UUID: NSImage] = [:]
     @State private var workspaceArtboardControlsPresented = false
     @State private var workspaceWebLoading = false
     @State private var workspaceWebFailure: String?
-    @State private var volumeIconImage: NSImage?
     @State private var dragSnapshot: DesignConfiguration?
     @State private var sidebarPanel: SidebarPanel = .layers
     @State private var applicationMetadata: ApplicationMetadata?
@@ -70,6 +69,7 @@ struct DesignerView: View {
         self.onShowTemplates = onShowTemplates
         _mutations = State(initialValue: DocumentMutationCoordinator(document: document))
         _selection = State(initialValue: EditorSelectionState(document: document))
+        _assets = State(initialValue: DesignerAssetStore())
     }
 
     var body: some View {
@@ -109,7 +109,7 @@ struct DesignerView: View {
             projectSession.exportDMG()
         }) {
             BuildReadinessSheet(document: document) { itemID, icon in
-                resolvedIcons[itemID] = icon
+                assets[itemID] = icon
                 exportAfterBuildSheetDismisses = true
             }
         }
@@ -144,7 +144,7 @@ struct DesignerView: View {
             refreshApplicationLayerIcon()
         }
         .onChange(of: document.customVolumeIconPath) { _, path in
-            restoreVolumeIcon(at: path)
+            assets.restoreVolumeIcon(path: path, document: document)
         }
         .onChange(of: document.configuration) { oldValue, newValue in
             var oldUserValues = oldValue
@@ -176,11 +176,11 @@ struct DesignerView: View {
             mutations: mutations,
             selection: selection,
             layerTree: displayedLayerTree,
-            resolvedIcons: resolvedIcons,
+            resolvedIcons: assets.resolvedIcons,
             collapsedLayerGroupIDs: $collapsedLayerGroupIDs,
             applicationMetadata: applicationMetadata,
             applicationDisplayName: applicationMetadata?.displayName ?? selectedApplicationName,
-            volumeIconImage: volumeIconImage,
+            volumeIconImage: assets.volumeIconImage,
             applicationIcon: { applicationBundleIcon },
             applicationHasReadableIcon: { applicationHasReadableIcon },
             canPasteItems: canPasteItems,
@@ -441,7 +441,7 @@ struct DesignerView: View {
                     selectedItemIDs: document.selectedItemIDs,
                     resizeHandleItemID: resizeHandleItemID,
                     finderPreviewAppearance: document.finderPreviewAppearance,
-                    iconProvider: { item in resolvedIcons[item.id] },
+                    iconProvider: { item in assets[item.id] },
                     labelBackgroundProvider: { item in effectiveFinderBackgroundHex(for: item) },
                     itemGesture: { item in dragGesture(for: item, scale: scale) },
                     resizeGesture: { item, handle in resizeGesture(for: item, handle: handle, scale: scale) },
@@ -528,7 +528,7 @@ struct DesignerView: View {
             selectedItemIDs: [],
             resizeHandleItemID: nil,
             finderPreviewAppearance: document.finderPreviewAppearance,
-            iconProvider: { item in resolvedIcons[item.id] },
+            iconProvider: { item in assets[item.id] },
             labelBackgroundProvider: { item in effectiveFinderBackgroundHex(for: item) },
             itemGesture: nil,
             resizeGesture: nil,
@@ -635,25 +635,13 @@ struct DesignerView: View {
         FinderBackgroundResolver(
             document: document,
             sampleImage: { asset, item in
-                Self.cachedImage(atPath: asset.path)?.sampledHex(
-                    normalizedX: item.x / max(document.canvasWidth, 1),
-                    normalizedY: item.y / max(document.canvasHeight, 1)
-                )
+                assets.sampledHex(asset: asset, at: item, document: document)
             }
         )
     }
 
     private func effectiveFinderBackgroundHex(for item: CanvasItem) -> String {
         finderBackgroundResolver.effectiveHex(for: item)
-    }
-
-    private static let paintImageCache = NSCache<NSString, NSImage>()
-
-    private static func cachedImage(atPath path: String) -> NSImage? {
-        if let cached = paintImageCache.object(forKey: path as NSString) { return cached }
-        guard let image = NSImage(contentsOfFile: path) else { return nil }
-        paintImageCache.setObject(image, forKey: path as NSString)
-        return image
     }
 
     private var workspaceGrid: some View {
@@ -690,7 +678,7 @@ struct DesignerView: View {
             width: inspectorWidth,
             selection: selection,
             mutations: mutations,
-            resolvedIcons: resolvedIcons,
+            resolvedIcons: assets.resolvedIcons,
             applicationIcon: { applicationBundleIcon },
             applicationHasReadableIcon: { applicationHasReadableIcon },
             backgroundResolver: finderBackgroundResolver,
@@ -764,7 +752,7 @@ struct DesignerView: View {
             allowUnsigned: !isSigned,
             to: document
         )
-        resolvedIcons[attached.itemID] = attached.icon
+        assets[attached.itemID] = attached.icon
         refreshApplicationMetadata()
         registerUndo(snapshot, actionName: replacing ? "Replace Application" : "Choose Application")
     }
@@ -785,10 +773,10 @@ struct DesignerView: View {
     private func refreshApplicationLayerIcon() {
         guard let item = document.items.first(where: { $0.kind == .application }) else { return }
         guard let path = document.sourceAppPath else {
-            resolvedIcons[item.id] = nil
+            assets[item.id] = nil
             return
         }
-        resolvedIcons[item.id] = IconArtworkLoader.applicationIcon(at: URL(fileURLWithPath: path))
+        assets[item.id] = IconArtworkLoader.applicationIcon(at: URL(fileURLWithPath: path))
     }
 
     private func chooseOutputLocation() {
@@ -819,7 +807,7 @@ struct DesignerView: View {
         Task { @MainActor in
             do {
                 let image = try await IconArtworkLoader.assetIcon(at: url)
-                volumeIconImage = image
+                assets.setVolumeIcon(image)
                 document.customVolumeIconPath = url.path
                 document.volumeIconTreatment = .custom
                 registerUndo(snapshot, actionName: "Change Volume Icon")
@@ -840,7 +828,7 @@ struct DesignerView: View {
         let snapshot = document.configuration
         document.volumeIconTreatment = .systemDisk
         document.customVolumeIconPath = nil
-        volumeIconImage = nil
+        assets.setVolumeIcon(nil)
         registerUndo(snapshot, actionName: "Reset Volume Icon")
     }
 
@@ -860,9 +848,11 @@ struct DesignerView: View {
         document.items[index].customIconPath = url.path
         Task { @MainActor in
             do {
-                resolvedIcons[itemID] = try await IconArtworkLoader.assetIcon(at: url)
+                try await assets.loadArtwork(itemID: itemID, path: url.path, document: document)
             } catch {
-                if let index = document.items.firstIndex(where: { $0.id == itemID }) {
+                if let index = document.items.firstIndex(where: {
+                    $0.id == itemID && $0.customIconPath == url.path
+                }) {
                     document.items[index].customIconPath = nil
                 }
                 statusMessage = "The icon artwork could not be loaded: \(error.localizedDescription)"
@@ -878,9 +868,9 @@ struct DesignerView: View {
         if let sourcePath,
            DesignDocument.hasReadableApplicationIcon(at: URL(fileURLWithPath: sourcePath)),
            let image = IconArtworkLoader.applicationIcon(at: URL(fileURLWithPath: sourcePath)) {
-            resolvedIcons[item.id] = image
+            assets[item.id] = image
         } else {
-            resolvedIcons[item.id] = nil
+            assets[item.id] = nil
         }
     }
 
@@ -915,7 +905,7 @@ struct DesignerView: View {
         )
         if kind == .symlink { item.label = url.deletingPathExtension().lastPathComponent }
         insertItem(item)
-        resolvedIcons[item.id] = NSWorkspace.shared.icon(forFile: url.path)
+        assets[item.id] = NSWorkspace.shared.icon(forFile: url.path)
         document.refreshEstimatedImageSize()
         registerUndo(snapshot, actionName: "Add Item")
     }
@@ -942,8 +932,11 @@ struct DesignerView: View {
         registerUndo(snapshot, actionName: "Add Artwork")
         Task { @MainActor in
             do {
-                resolvedIcons[item.id] = try await IconArtworkLoader.assetIcon(at: url)
+                try await assets.loadArtwork(itemID: item.id, path: url.path, document: document)
             } catch {
+                guard document.items.contains(where: {
+                    $0.id == item.id && $0.customIconPath == url.path
+                }) else { return }
                 delete(item)
                 statusMessage = "The artwork could not be loaded: \(error.localizedDescription)"
             }
@@ -951,34 +944,8 @@ struct DesignerView: View {
     }
 
     private func restoreArtwork() {
-        restoreVolumeIcon(at: document.customVolumeIconPath)
-
+        assets.restore(document: document)
         document.refreshEstimatedImageSize()
-
-        for item in document.items {
-            if let path = item.customIconPath {
-                Task { @MainActor in
-                    resolvedIcons[item.id] = try? await IconArtworkLoader.assetIcon(at: URL(fileURLWithPath: path))
-                }
-            } else if item.kind == .application, let path = item.sourcePath ?? document.sourceAppPath {
-                resolvedIcons[item.id] = IconArtworkLoader.applicationIcon(at: URL(fileURLWithPath: path))
-            } else if let path = item.sourcePath {
-                resolvedIcons[item.id] = NSWorkspace.shared.icon(forFile: path)
-            }
-        }
-    }
-
-    private func restoreVolumeIcon(at path: String?) {
-        guard let path else {
-            volumeIconImage = nil
-            return
-        }
-        Task { @MainActor in
-            let image = try? await IconArtworkLoader.assetIcon(at: URL(fileURLWithPath: path))
-            if document.customVolumeIconPath == path {
-                volumeIconImage = image
-            }
-        }
     }
 
     private func snappedCanvasValue(_ value: Double) -> Double {
@@ -1267,15 +1234,7 @@ struct DesignerView: View {
             document.items.append(item)
             pastedIDs.insert(item.id)
 
-            if let path = item.customIconPath {
-                Task { @MainActor in
-                    resolvedIcons[item.id] = try? await IconArtworkLoader.assetIcon(at: URL(fileURLWithPath: path))
-                }
-            } else if let path = item.sourcePath {
-                resolvedIcons[item.id] = item.kind == .application
-                    ? IconArtworkLoader.applicationIcon(at: URL(fileURLWithPath: path))
-                    : NSWorkspace.shared.icon(forFile: path)
-            }
+            assets.restore(item: item, document: document)
         }
         document.selectedItemIDs = pastedIDs
         document.refreshEstimatedImageSize()
@@ -1295,7 +1254,7 @@ struct DesignerView: View {
             copy.y += 24
             copy.label += " Copy"
             document.items.append(copy)
-            if let image = resolvedIcons[original.id] { resolvedIcons[copy.id] = image }
+            assets.copyIcon(from: original.id, to: copy.id)
             duplicatedIDs.insert(copy.id)
         }
         document.selectedItemIDs = duplicatedIDs
@@ -1312,7 +1271,7 @@ struct DesignerView: View {
         guard item.kind != .application else { return }
         let snapshot = document.configuration
         document.items.removeAll { $0.id == item.id }
-        resolvedIcons[item.id] = nil
+        assets.remove(itemID: item.id)
         document.selectedItemIDs.remove(item.id)
         if document.selectedItemIDs.isEmpty, let first = document.items.first?.id { document.selectedItemIDs = [first] }
         document.refreshEstimatedImageSize()
@@ -1330,7 +1289,7 @@ struct DesignerView: View {
         guard !removableIDs.isEmpty else { return }
         let snapshot = document.configuration
         document.items.removeAll { removableIDs.contains($0.id) }
-        for id in removableIDs { resolvedIcons[id] = nil }
+        for id in removableIDs { assets.remove(itemID: id) }
         document.selectedItemIDs.subtract(removableIDs)
         document.refreshEstimatedImageSize()
         registerUndo(snapshot, actionName: actionName)
