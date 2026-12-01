@@ -4,29 +4,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct DesignerView: View {
-    private enum SidebarPanel: String, CaseIterable, Identifiable {
-        case layers, finder, application, diskImage
-
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .layers: "Layers"
-            case .finder: "Finder"
-            case .application: "Application"
-            case .diskImage: "Disk Image"
-            }
-        }
-        var systemImage: String {
-            switch self {
-            case .layers: "square.3.layers.3d"
-            case .finder: "face.smiling"
-            case .application: "app"
-            case .diskImage: "externaldrive"
-            }
-        }
-        var help: String { "Show \(title) settings" }
-    }
-
     private struct ResizeOrigin {
         let x: Double
         let y: Double
@@ -97,7 +74,7 @@ struct DesignerView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            layersSidebar
+            sidebar
                 .frame(width: sidebarWidth)
             Divider()
             canvasWorkspace
@@ -192,40 +169,36 @@ struct DesignerView: View {
         .onExitCommand(perform: clearSelection)
     }
 
-    private var layersSidebar: some View {
-        VStack(spacing: 0) {
-            Picker("Navigation", selection: $sidebarPanel) {
-                ForEach(SidebarPanel.allCases) { panel in
-                    Label(panel.title, systemImage: panel.systemImage)
-                        .labelStyle(.iconOnly)
-                        .tag(panel)
-                        .help(panel.help)
-                        .accessibilityLabel(panel.title)
-                        .accessibilityValue(sidebarPanel == panel ? "Selected" : "Not selected")
-                        .accessibilityAddTraits(sidebarPanel == panel ? .isSelected : [])
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(12)
-
-            Divider()
-
-            switch sidebarPanel {
-            case .layers:
-                contentsSidebar
-            case .finder:
-                finderSidebar
-            case .application:
-                applicationSidebar
-            case .diskImage:
-                diskSidebar
-            }
-        }
-        .background(.bar)
-        .onChange(of: sidebarPanel) { _, destination in
-            if destination != .layers { clearSelection() }
-        }
+    private var sidebar: some View {
+        DesignerSidebar(
+            panel: $sidebarPanel,
+            document: document,
+            mutations: mutations,
+            selection: selection,
+            layerTree: displayedLayerTree,
+            resolvedIcons: resolvedIcons,
+            collapsedLayerGroupIDs: $collapsedLayerGroupIDs,
+            applicationMetadata: applicationMetadata,
+            applicationDisplayName: applicationMetadata?.displayName ?? selectedApplicationName,
+            volumeIconImage: volumeIconImage,
+            applicationIcon: { applicationBundleIcon },
+            applicationHasReadableIcon: { applicationHasReadableIcon },
+            canPasteItems: canPasteItems,
+            actions: DesignerSidebarActions(
+                cut: cut,
+                copy: copy,
+                paste: pasteItems,
+                duplicate: duplicateContextItems,
+                delete: deleteContextItems,
+                chooseApplicationSource: chooseApplicationSource,
+                revealApplicationInFinder: revealApplicationInFinder,
+                chooseOutputLocation: chooseOutputLocation,
+                chooseVolumeIcon: chooseVolumeIcon,
+                useApplicationVolumeIcon: useApplicationVolumeIcon,
+                resetVolumeIcon: resetVolumeIcon,
+                clearSelection: clearSelection
+            )
+        )
     }
 
     /// The tree the outline shows. Items added or removed outside tree-aware code are folded in until
@@ -241,420 +214,6 @@ struct DesignerView: View {
         document.normalizeLayerTree()
     }
 
-    private var layerOutlineSelection: Set<UUID> {
-        document.selectedLayerIDs
-    }
-
-    private func setLayerOutlineSelection(_ ids: Set<UUID>) {
-        selection.setOutlineSelection(ids)
-    }
-
-    private var contentsSidebar: some View {
-        let tree = displayedLayerTree
-        return LayerOutlineView(
-            tree: tree,
-            roles: document.layerRoles,
-            rows: layerRowContents(for: tree),
-            selection: layerOutlineSelection,
-            collapsedGroupIDs: $collapsedLayerGroupIDs,
-            onSelectionChange: setLayerOutlineSelection,
-            onToggleVisibility: toggleLayerVisibility,
-            onMove: moveLayers,
-            contextMenu: layerContextMenu
-        )
-    }
-
-    private func layerRowContents(for tree: LayerTree) -> [UUID: LayerRowContent] {
-        let itemsByID = Dictionary(document.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var rows: [UUID: LayerRowContent] = [:]
-
-        func visit(_ nodes: [LayerTreeNode], ancestorsVisible: Bool) {
-            for node in nodes {
-                switch node {
-                case .layer(let id):
-                    guard let item = itemsByID[id] else { continue }
-                    rows[id] = layerRowContent(for: item, dimmed: !ancestorsVisible)
-                case .group(let group):
-                    rows[group.id] = LayerRowContent(
-                        title: group.name,
-                        symbolName: group.isPinned ? "shippingbox" : "folder",
-                        isVisible: group.isVisible,
-                        isDimmed: !ancestorsVisible
-                    )
-                    visit(group.children, ancestorsVisible: ancestorsVisible && group.isVisible)
-                case .finderBackground:
-                    rows[node.id] = LayerRowContent(
-                        title: "Finder Background \u{00B7} \(finderBackgroundLayerName)",
-                        symbolName: "photo.on.rectangle.angled",
-                        isVisible: document.finderBackgroundVisible,
-                        isDimmed: !ancestorsVisible
-                    )
-                }
-            }
-        }
-        visit(tree.roots, ancestorsVisible: true)
-        return rows
-    }
-
-    private func layerRowContent(for item: CanvasItem, dimmed: Bool) -> LayerRowContent {
-        var content = LayerRowContent(
-            title: sidebarItemTitle(for: item),
-            symbolName: item.systemImage,
-            symbolTint: item.kind == .applicationsLink ? .systemBlue : nil,
-            isVisible: item.isVisible,
-            isDimmed: dimmed
-        )
-        if item.kind == .application && document.sourceAppPath == nil {
-            content.symbolName = "app.dashed"
-        } else if let image = resolvedIcons[item.id] {
-            content.image = image
-        }
-        return content
-    }
-
-    private func toggleLayerVisibility(_ id: UUID) {
-        mutations.perform("Toggle Layer Visibility") {
-            if id == LayerTree.finderBackgroundID {
-                document.finderBackgroundVisible.toggle()
-            } else if let index = document.items.firstIndex(where: { $0.id == id }) {
-                document.items[index].isVisible.toggle()
-            } else {
-                try? document.layerTree.updateGroup(id) { $0.isVisible.toggle() }
-            }
-        }
-    }
-
-    /// Applies a resolved drop as one undoable structural change.
-    private func moveLayers(_ ids: [UUID], to point: InsertionPoint) {
-        var tree = document.layerTree
-        do {
-            try tree.move(ids, to: point, roles: document.layerRoles)
-        } catch {
-            NSSound.beep()
-            return
-        }
-        guard tree != document.layerTree else { return }
-        let snapshot = document.configuration
-        document.layerTree = tree
-        registerUndo(snapshot, actionName: ids.count == 1 ? "Move Layer" : "Move Layers")
-    }
-
-    private func layerContextMenu(for id: UUID) -> [LayerMenuEntry] {
-        guard let item = document.items.first(where: { $0.id == id }) else { return [] }
-        return [
-            LayerMenuEntry(title: "Cut", isEnabled: item.kind != .application) { cut(item) },
-            LayerMenuEntry(title: "Copy") { copy(item) },
-            LayerMenuEntry(title: "Paste", isEnabled: canPasteItems) { pasteItems() },
-            LayerMenuEntry(title: ""),
-            LayerMenuEntry(title: "Duplicate", isEnabled: item.kind != .application) { duplicateContextItems(item) },
-            LayerMenuEntry(title: "Delete", isEnabled: item.kind != .application) { deleteContextItems(item) }
-        ]
-    }
-
-    /// What the background layer shows, for its row in the layers list.
-    private var finderBackgroundLayerName: String {
-        guard let paint = document.finderBackgroundFills.renderablePaints.last else { return "Empty" }
-        switch paint.content {
-        case .solid: return "Color"
-        case .gradient: return "Gradient"
-        case .image: return "Image"
-        case .generated(let generated):
-            switch generated.generator {
-            case .finderTemplate: return (generated.templateStyle ?? document.style).displayName
-            case .gradientPreset:
-                return ArtboardGradient.preset(id: generated.gradientPresetID ?? ArtboardGradient.defaultID).name
-            case .webPage: return "Web"
-            default: return "Generated"
-            }
-        default: return "Custom"
-        }
-    }
-
-    private var finderSidebar: some View {
-        Form {
-            InspectorSection("Finder View") {
-                precisionField(
-                    "Icon size",
-                    value: undoableDocumentBinding(\.iconSize, actionName: "Change Icon Size"),
-                    suffix: "px"
-                )
-                precisionField(
-                    "Label size",
-                    value: undoableDocumentBinding(\.textSize, actionName: "Change Label Size"),
-                    suffix: "px"
-                )
-            }
-
-            InspectorSection("Window Content") {
-                precisionField(
-                    "Width",
-                    value: undoableDocumentBinding(\.canvasWidth, actionName: "Change Finder Width"),
-                    suffix: "px"
-                )
-                precisionField(
-                    "Height",
-                    value: undoableDocumentBinding(\.canvasHeight, actionName: "Change Finder Height"),
-                    suffix: "px"
-                )
-            }
-        }
-        .formStyle(.grouped)
-        .controlSize(.small)
-    }
-
-    @ViewBuilder
-    private var applicationSidebar: some View {
-        if let path = document.sourceAppPath {
-            Form {
-                InspectorSection("Application") {
-                    HStack(spacing: DesignerTokens.spacingM) {
-                        Group {
-                            if let applicationBundleIcon {
-                                Image(nsImage: applicationBundleIcon)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .scaledToFit()
-                            } else {
-                                Image(systemName: "app.dashed")
-                                    .resizable()
-                                    .scaledToFit()
-                                    .foregroundStyle(.secondary)
-                                    .padding(6)
-                            }
-                        }
-                        .frame(width: 42, height: 42)
-                        .accessibilityHidden(true)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(applicationMetadata?.displayName ?? selectedApplicationName)
-                                .font(.system(size: 13, weight: .semibold))
-                                .lineLimit(1)
-                            Text(path)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                                .truncationMode(.middle)
-                                .help(path)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    ControlGroup {
-                        Button("Replace…", action: chooseApplicationSource)
-                            .help("Choose a different application bundle")
-                        Button("Reveal in Finder", action: revealApplicationInFinder)
-                            .help("Reveal the selected application in Finder")
-                    }
-                }
-
-                InspectorSection("Details") {
-                    if let bundleIdentifier = applicationMetadata?.bundleIdentifier {
-                        applicationDetail("Bundle ID", bundleIdentifier)
-                    }
-                    if let shortVersion = applicationMetadata?.shortVersion {
-                        applicationDetail("Version", shortVersion)
-                    }
-                    if let buildVersion = applicationMetadata?.buildVersion {
-                        applicationDetail("Build", buildVersion)
-                    }
-                    if let metadata = applicationMetadata {
-                        applicationDetail("Signature", metadata.signatureStatus)
-                        if let identity = metadata.signatureIdentity {
-                            applicationDetail("Identity", identity)
-                        }
-                        if !metadata.architectures.isEmpty {
-                            applicationDetail("Architectures", metadata.architectures.joined(separator: ", "))
-                        }
-                    }
-                }
-            }
-            .formStyle(.grouped)
-            .controlSize(.small)
-        } else {
-            VStack(spacing: DesignerTokens.spacingM) {
-                Spacer(minLength: DesignerTokens.spacingL)
-                Image(systemName: "app.dashed")
-                    .font(.system(size: 34))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Text("No Application Selected")
-                    .font(.headline)
-                    .multilineTextAlignment(.center)
-                Text("Choose the .app bundle to include in the disk image.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                Button("Choose Application…", action: chooseApplicationSource)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                    .fixedSize()
-                    .help("Choose the application bundle to include")
-                    .accessibilityLabel("Choose application bundle")
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(DesignerTokens.spacingL)
-        }
-    }
-
-    private func applicationDetail(_ label: String, _ value: String) -> some View {
-        LabeledContent(label) {
-            Text(value)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.trailing)
-                .textSelection(.enabled)
-        }
-    }
-
-    private var diskSidebar: some View {
-        Form {
-            InspectorSection("Output") {
-                LabeledContent("Filename") {
-                    DraftTextField(
-                        title: "",
-                        value: undoableDocumentBinding(\.outputFilename, actionName: "Rename Output DMG"),
-                        onCancel: clearSelection
-                    )
-                    .accessibilityLabel("Output DMG filename")
-                }
-
-                LabeledContent("Folder") {
-                    Button(action: chooseOutputLocation) {
-                        HStack(spacing: DesignerTokens.spacingXS) {
-                            Image(systemName: "folder")
-                            Text(URL(fileURLWithPath: document.outputLocationPath).lastPathComponent)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    }
-                    .buttonStyle(.borderless)
-                    .help(document.outputLocationPath)
-                    .accessibilityLabel("Choose output folder")
-                }
-            }
-
-            InspectorSection("Volume Icon") {
-                HStack(spacing: DesignerTokens.spacingM) {
-                    diskImageIconPreview
-                        .frame(width: 42, height: 42)
-                        .accessibilityLabel("Mounted volume icon preview")
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(document.outputFilename.isEmpty ? "Untitled.dmg" : document.outputFilename)
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text(document.volumeIconTreatment.displayName)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Menu("Icon") {
-                        volumeIconButtons
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .accessibilityLabel("Volume icon actions")
-                }
-            }
-
-            InspectorSection("General") {
-                LabeledContent("Mounted as") {
-                    Text(document.volumeName)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help("Edit the mounted volume name in the Finder preview titlebar.")
-                }
-
-                Picker(
-                    "Format",
-                    selection: undoableDocumentBinding(\.diskImageFormat, actionName: "Change Disk Image Format")
-                ) {
-                    ForEach(DiskImageFormat.allCases) { format in
-                        Text(format.displayName).tag(format)
-                    }
-                }
-
-                Picker(
-                    "Compression",
-                    selection: undoableDocumentBinding(\.diskImageCompression, actionName: "Change Disk Image Compression")
-                ) {
-                    ForEach(DiskImageCompression.allCases) { compression in
-                        Text(compression.displayName).tag(compression)
-                    }
-                }
-                .disabled(!document.diskImageFormat.supportsCompression)
-
-                Picker(
-                    "Filesystem",
-                    selection: undoableDocumentBinding(\.diskFilesystem, actionName: "Change Disk Filesystem")
-                ) {
-                    ForEach(DiskFilesystem.allCases) { filesystem in
-                        Text(filesystem.displayName).tag(filesystem)
-                    }
-                }
-
-                LabeledContent("Estimated size") {
-                    Text(estimatedImageSizeDescription)
-                        .foregroundStyle(.secondary)
-                }
-
-                LabeledContent("Status") {
-                    Label(
-                        document.diskImageStatus.displayName,
-                        systemImage: document.diskImageStatus == .ready ? "checkmark.circle.fill" : "circle.dashed"
-                    )
-                    .foregroundStyle(document.diskImageStatus == .ready ? Color.green : Color.secondary)
-                    .labelStyle(.titleAndIcon)
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .controlSize(.small)
-    }
-
-    @ViewBuilder
-    private var volumeIconButtons: some View {
-        Button("Choose…", action: chooseVolumeIcon)
-            .accessibilityLabel("Choose mounted volume icon")
-        Button("Use App Icon", action: useApplicationVolumeIcon)
-            .disabled(!applicationHasReadableIcon)
-            .help(
-                document.sourceAppPath == nil
-                    ? "Choose an application bundle first."
-                    : (!applicationHasReadableIcon
-                        ? "The selected application has no readable icon."
-                        : "Use the selected application’s icon for the mounted volume.")
-            )
-        Button("Reset", action: resetVolumeIcon)
-            .disabled(document.volumeIconTreatment == .systemDisk && document.customVolumeIconPath == nil)
-            .accessibilityLabel("Reset mounted volume icon")
-    }
-
-    @ViewBuilder
-    private var diskImageIconPreview: some View {
-        if document.volumeIconTreatment == .custom, let volumeIconImage {
-            Image(nsImage: volumeIconImage)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-        } else if document.volumeIconTreatment == .application, let applicationBundleIcon {
-            Image(nsImage: applicationBundleIcon)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-        } else {
-            Image(systemName: "externaldrive.fill")
-                .resizable()
-                .scaledToFit()
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(Color.accentColor, Color.secondary.opacity(0.35))
-                .padding(5)
-        }
-    }
-
     private var applicationBundleIcon: NSImage? {
         guard let path = document.sourceAppPath else { return nil }
         return IconArtworkLoader.applicationIcon(at: URL(fileURLWithPath: path))
@@ -667,18 +226,6 @@ struct DesignerView: View {
     private var applicationHasReadableIcon: Bool {
         guard let path = document.sourceAppPath else { return false }
         return DesignDocument.hasReadableApplicationIcon(at: URL(fileURLWithPath: path))
-    }
-
-    private var estimatedImageSizeDescription: String {
-        guard let bytes = document.estimatedImageSizeBytes else { return "Pending content" }
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
-
-    private func sidebarItemTitle(for item: CanvasItem) -> String {
-        guard item.kind == .application else { return item.label }
-        return document.sourceAppPath == nil
-            ? "Choose App"
-            : (applicationMetadata?.displayName ?? selectedApplicationName)
     }
 
     private var addItemMenu: some View {
@@ -1151,10 +698,6 @@ struct DesignerView: View {
             onChooseIcon: chooseIconAsset(for:),
             onRestoreIcon: restoreApplicationIcon(for:)
         )
-    }
-
-    private func precisionField(_ label: String, value: Binding<Double>, suffix: String) -> some View {
-        PrecisionField(label: label, value: value, suffix: suffix, onCancel: clearSelection)
     }
 
     private func undoableDocumentBinding<Value: Equatable>(
