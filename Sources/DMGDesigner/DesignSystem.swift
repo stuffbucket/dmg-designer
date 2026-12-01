@@ -170,7 +170,7 @@ enum DesignerTokens {
     static let cornerRadius: CGFloat = 8
     static let controlHeight: CGFloat = 24
     static let inspectorPadding: CGFloat = 12
-    static let numericFieldWidth: CGFloat = 56
+    static let numericFieldWidth: CGFloat = 42
 }
 
 enum InspectorSectionPresentation {
@@ -230,6 +230,41 @@ extension View {
                 Color(nsColor: .controlBackgroundColor).opacity(0.72),
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
+    }
+}
+
+/// A deterministic switch for form-free inspector cards. Native macOS switch styling can lose its
+/// thumb when hosted in custom inspector hierarchies, so the track and thumb are drawn explicitly.
+struct InspectorSwitch: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(spacing: DesignerTokens.spacingL) {
+            Text(title)
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    isOn.toggle()
+                }
+            } label: {
+                Capsule(style: .continuous)
+                    .fill(isOn ? Color.accentColor : Color.secondary.opacity(0.30))
+                    .frame(width: 46, height: 24)
+                    .overlay(alignment: isOn ? .trailing : .leading) {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 20, height: 20)
+                            .padding(2)
+                            .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+                    }
+                    .contentShape(Capsule(style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(isOn ? "On" : "Off")
+            .help(isOn ? "Turn off \(title.lowercased())" : "Turn on \(title.lowercased())")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

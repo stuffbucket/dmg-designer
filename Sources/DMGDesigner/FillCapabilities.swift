@@ -296,10 +296,17 @@ struct PaintOwnerCapabilities: Sendable, Equatable {
                 stroke: .unsupported("Strokes aren't available for image layers."),
                 fillMasking: .bounds
             )
-        case .finderBackground, .workspaceArtboard:
+        case .finderBackground:
             return PaintOwnerCapabilities(
                 owner: owner,
                 fill: role(editable.union([.generated]), generators: backgroundGenerators),
+                stroke: .unsupported("Backgrounds don't have strokes."),
+                fillMasking: .bounds
+            )
+        case .workspaceArtboard:
+            return PaintOwnerCapabilities(
+                owner: owner,
+                fill: role(editable.union([.generated]), generators: [.gradientPreset, .webPage]),
                 stroke: .unsupported("Backgrounds don't have strokes."),
                 fillMasking: .bounds
             )

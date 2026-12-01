@@ -682,6 +682,7 @@ private struct FinderBackgroundExportView: View {
                     backgroundHex: effectiveBackgroundHex(for: item)
                 )
                 .frame(width: itemWidth, height: itemHeight)
+                .compositingGroup()
                 .position(x: item.x, y: item.y)
                 .blendMode(item.blendMode.swiftUIValue)
             }

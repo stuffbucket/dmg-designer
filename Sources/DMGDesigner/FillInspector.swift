@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Figma-style ordered paint rows. The model stores back-to-front; this view presents the top paint
@@ -10,6 +11,7 @@ struct FillInspector: View {
     var isEmbedded = false
 
     @State private var editedPaintID: UUID?
+    @State private var dropTargetPaintID: UUID?
 
     @ViewBuilder
     var body: some View {
@@ -27,11 +29,7 @@ struct FillInspector: View {
                     .font(.headline)
                 Spacer()
                 Menu {
-                    ForEach(capabilities.addableKinds) { descriptor in
-                        Button(descriptor.displayName, systemImage: descriptor.systemImage) {
-                            addPaint(descriptor.kind)
-                        }
-                    }
+                    addPaintMenu
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -53,6 +51,38 @@ struct FillInspector: View {
                         onMoveUp: { stack.move(id: paint.id, by: 1) },
                         onMoveDown: { stack.move(id: paint.id, by: -1) }
                     )
+                    .contentShape(Rectangle())
+                    .draggable(paint.id.uuidString) {
+                        HStack(spacing: 8) {
+                            PaintSwatch(paint: paint)
+                                .frame(width: 24, height: 24)
+                            Text(paint.displayName)
+                                .lineLimit(1)
+                        }
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .dropDestination(for: String.self) { payloads, location in
+                        guard let rawID = payloads.first,
+                              let draggedID = UUID(uuidString: rawID),
+                              draggedID != paint.id else { return false }
+                        movePaint(
+                            draggedID,
+                            relativeTo: paint.id,
+                            placeAfter: location.y > 17
+                        )
+                        dropTargetPaintID = nil
+                        return true
+                    } isTargeted: { targeted in
+                        dropTargetPaintID = targeted ? paint.id : (dropTargetPaintID == paint.id ? nil : dropTargetPaintID)
+                    }
+                    .overlay {
+                        if dropTargetPaintID == paint.id {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(Color.accentColor, lineWidth: 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .popover(isPresented: editPresentation(id: paint.id), arrowEdge: .trailing) {
                         PaintEditor(
                             paint: paintBinding(id: paint.id),
@@ -64,6 +94,71 @@ struct FillInspector: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var addPaintMenu: some View {
+        if capabilities.allowedKinds.contains(.solid) {
+            Menu("Solid Colors", systemImage: "square.fill") {
+                Button("Custom Color…") { addPaint(.solid) }
+                Divider()
+                ForEach(StudioColorPicker.defaultSwatches, id: \.self) { hex in
+                    Button("#\(hex)") { appendPaint(.solid(hex: hex)) }
+                }
+            }
+        }
+
+        if capabilities.allowedKinds.contains(.gradient) {
+            Menu("Gradients", systemImage: "square.bottomhalf.filled") {
+                Button("Custom Linear Gradient…") { addPaint(.gradient) }
+                Divider()
+                ForEach(ArtboardGradient.presets) { preset in
+                    Button(preset.name) {
+                        let generated = GeneratedPaint.gradientPreset(id: preset.id)
+                        if let gradient = GeneratedPaintCatalog.convertedToGradient(generated) {
+                            appendPaint(.gradient(gradient))
+                        }
+                    }
+                }
+            }
+        }
+
+        if capabilities.allowedKinds.contains(.image) {
+            Button("Image…", systemImage: "photo") { addPaint(.image) }
+        }
+
+        if capabilities.allowedGenerators.contains(.finderTemplate) {
+            Menu("Templates", systemImage: "rectangle.on.rectangle") {
+                ForEach(BackgroundStyle.allCases) { style in
+                    Button(style.displayName) {
+                        appendPaint(.generated(.finderTemplate(style: style, accentHex: "4E7BFB")))
+                    }
+                }
+            }
+        }
+
+        if capabilities.allowedGenerators.contains(.grain) {
+            Button("Grain", systemImage: "circle.grid.3x3") {
+                appendPaint(.generated(.grain(), opacity: 0.15))
+            }
+        }
+
+        if capabilities.allowedGenerators.contains(.webPage) {
+            Button("Web Page…", systemImage: "globe") {
+                appendPaint(.generated(.webPage(url: "https://")))
+            }
+        }
+    }
+
+    private func movePaint(_ draggedID: UUID, relativeTo targetID: UUID, placeAfter: Bool) {
+        let ordered = stack.topFirst
+        guard let source = ordered.firstIndex(where: { $0.id == draggedID }),
+              let target = ordered.firstIndex(where: { $0.id == targetID }) else { return }
+        let destination = target + (placeAfter ? 1 : 0)
+        stack.move(
+            fromTopFirstOffsets: IndexSet(integer: source),
+            toTopFirstOffset: destination
+        )
     }
 
     private func paintBinding(id: UUID) -> Binding<Paint> {
@@ -102,6 +197,10 @@ struct FillInspector: View {
             paint = nil
         }
         guard let paint else { return }
+        appendPaint(paint)
+    }
+
+    private func appendPaint(_ paint: Paint) {
         stack.addOnTop(paint)
         editedPaintID = paint.id
     }
@@ -180,26 +279,53 @@ private struct PaintSwatch: View {
     let paint: Paint
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 4, style: .continuous)
-            .fill(swatchStyle)
-            .overlay {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .stroke(.separator, lineWidth: 1)
-            }
+        ZStack {
+            Color(nsColor: .controlBackgroundColor)
+            swatchContent
+                .frame(width: 24, height: 24)
+                .clipped()
+        }
+        .frame(width: 24, height: 24)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .stroke(.separator, lineWidth: 1)
+        }
     }
 
-    private var swatchStyle: AnyShapeStyle {
+    @ViewBuilder
+    private var swatchContent: some View {
         switch paint.content {
         case .solid(let solid):
-            return AnyShapeStyle(solid.color.resolved(against: nil).swiftUIColor)
+            solid.color.resolved(against: nil).swiftUIColor
         case .gradient(let gradient):
-            return AnyShapeStyle(LinearGradient(gradient: gradient.swiftUIGradient, startPoint: .leading, endPoint: .trailing))
-        case .image:
-            return AnyShapeStyle(Color.accentColor.opacity(0.18))
-        case .generated:
-            return AnyShapeStyle(Color.purple.opacity(0.24))
+            LinearGradient(
+                gradient: gradient.swiftUIGradient,
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        case .image(let imagePaint):
+            if let image = NSImage(contentsOfFile: imagePaint.asset.path) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+            } else {
+                Image(systemName: "photo")
+                    .foregroundStyle(.secondary)
+            }
+        case .generated(let generated):
+            if generated.generator == .gradientPreset {
+                ArtboardGradientView(
+                    gradient: ArtboardGradient.preset(id: generated.gradientPresetID ?? ArtboardGradient.defaultID)
+                )
+            } else {
+                Color.purple.opacity(0.24)
+            }
         case .unsupported:
-            return AnyShapeStyle(Color.secondary.opacity(0.18))
+            Image(systemName: "questionmark")
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -544,7 +670,7 @@ private extension Paint {
             case .automaticContrast: "Automatic"
             }
         case .gradient(let gradient): gradient.kind.displayName
-        case .image(let image): URL(fileURLWithPath: image.asset.path).lastPathComponent
+        case .image: "Image"
         case .generated(let generated): GeneratedPaintCatalog.descriptor(for: generated.generator).displayName
         case .unsupported(let unsupported): unsupported.type
         }

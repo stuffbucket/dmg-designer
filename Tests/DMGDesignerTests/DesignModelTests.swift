@@ -519,4 +519,28 @@ final class DesignModelTests: XCTestCase {
         document.selectedItemID = nil
         XCTAssertTrue(document.selectedLayerIDs.isEmpty)
     }
+
+    @MainActor
+    func testDocumentUndoRestoresFillAddAndRedo() {
+        let document = DesignDocument(template: TemplateCatalog.templates[0])
+        let undoManager = UndoManager()
+        let original = document.finderBackgroundFills
+        let snapshot = document.configuration
+        let added = Paint.solid(hex: "FF0000")
+
+        document.finderBackgroundFills.addOnTop(added)
+        registerDocumentUndo(
+            undoManager,
+            document: document,
+            snapshot: snapshot,
+            actionName: "Add Fill"
+        )
+        XCTAssertEqual(document.finderBackgroundFills.paints.last?.id, added.id)
+
+        undoManager.undo()
+        XCTAssertEqual(document.finderBackgroundFills, original)
+
+        undoManager.redo()
+        XCTAssertEqual(document.finderBackgroundFills.paints.last?.id, added.id)
+    }
 }

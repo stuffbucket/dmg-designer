@@ -172,6 +172,7 @@ struct FinderWindowPreview: View {
                             }
                         }
                         .frame(width: itemWidth, height: itemHeight)
+                        .compositingGroup()
                         .position(x: item.x, y: item.y)
                         .blendMode(item.blendMode.swiftUIValue)
                     }
@@ -583,10 +584,19 @@ struct InstallerItemView: View {
     private var artworkContent: some View {
         switch item.kind {
         case .image:
-            if let fills = item.fills ?? item.legacyFills, !fills.isVisuallyEmpty {
-                FillStackView(stack: fills)
+            if let fills = item.fills {
+                if fills.isVisuallyEmpty {
+                    Color.clear
+                } else {
+                    FillStackView(stack: fills)
+                        .clipShape(RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous))
+                }
+            } else if let legacyFills = item.legacyFills, !legacyFills.isVisuallyEmpty {
+                FillStackView(stack: legacyFills)
+                    .clipShape(RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous))
             } else if let appIcon {
                 artworkImage(appIcon)
+                    .clipShape(RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous))
             } else {
                 ContentUnavailableView("Choose Image", systemImage: "photo", description: Text("Select this layer in the inspector"))
             }
@@ -615,7 +625,7 @@ struct InstallerItemView: View {
             }
         case .shape:
             VectorLayerView(
-                geometry: item.geometry ?? .rectangle(cornerRadius: item.cornerRadius),
+                geometry: effectiveShapeGeometry,
                 fills: item.fills ?? item.legacyFills ?? .empty,
                 stroke: item.stroke,
                 automaticBackdrop: PaintColor(hex: backgroundHex)
@@ -652,6 +662,11 @@ struct InstallerItemView: View {
             Image(nsImage: image)
                 .resizable(resizingMode: .tile)
         }
+    }
+
+    private var effectiveShapeGeometry: VectorGeometry {
+        if case .ellipse = item.geometry { return .ellipse }
+        return .rectangle(cornerRadius: item.cornerRadius)
     }
 
     private var textFrameAlignment: Alignment {

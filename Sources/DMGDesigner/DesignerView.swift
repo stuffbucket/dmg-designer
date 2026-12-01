@@ -64,7 +64,7 @@ struct DesignerView: View {
     @Environment(ProjectSession.self) private var projectSession
 
     @State private var sidebarWidth: CGFloat = 220
-    @State private var inspectorWidth: CGFloat = 278
+    @State private var inspectorWidth: CGFloat = 320
     @State private var dragOrigins: [UUID: CGPoint] = [:]
     @State private var buildSheetPresented = false
     @State private var statusMessage: String?
@@ -138,7 +138,7 @@ struct DesignerView: View {
         } message: {
             Text(workspaceWebFailure ?? "Check the URL and try again.")
         }
-        .frame(minWidth: 1050, minHeight: 700)
+        .frame(minWidth: 1100, minHeight: 700)
         .onAppear {
             restoreArtwork()
             refreshApplicationMetadata()
@@ -187,7 +187,10 @@ struct DesignerView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .principal) {
-            TextField("Project Name", text: $document.projectName)
+            TextField(
+                "Project Name",
+                text: undoableDocumentBinding(\.projectName, actionName: "Rename Project")
+            )
                 .textFieldStyle(.plain)
                 .font(.system(size: 13, weight: .semibold))
                 .multilineTextAlignment(.center)
@@ -309,6 +312,7 @@ struct DesignerView: View {
     }
 
     private func setLayerOutlineSelection(_ ids: Set<UUID>) {
+        activeCanvasTool = .select
         resizeHandleItemID = nil
         arrowResizeArmed = false
         document.selectedLayerIDs = ids
@@ -379,12 +383,14 @@ struct DesignerView: View {
     }
 
     private func toggleLayerVisibility(_ id: UUID) {
-        if id == LayerTree.finderBackgroundID {
-            document.finderBackgroundVisible.toggle()
-        } else if let index = document.items.firstIndex(where: { $0.id == id }) {
-            document.items[index].isVisible.toggle()
-        } else {
-            try? document.layerTree.updateGroup(id) { $0.isVisible.toggle() }
+        performInspectorMutation("Toggle Layer Visibility") {
+            if id == LayerTree.finderBackgroundID {
+                document.finderBackgroundVisible.toggle()
+            } else if let index = document.items.firstIndex(where: { $0.id == id }) {
+                document.items[index].isVisible.toggle()
+            } else {
+                try? document.layerTree.updateGroup(id) { $0.isVisible.toggle() }
+            }
         }
     }
 
@@ -429,13 +435,29 @@ struct DesignerView: View {
     private var finderSidebar: some View {
         Form {
             InspectorSection("Finder View") {
-                precisionField("Icon size", value: $document.iconSize, suffix: "px")
-                precisionField("Label size", value: $document.textSize, suffix: "px")
+                precisionField(
+                    "Icon size",
+                    value: undoableDocumentBinding(\.iconSize, actionName: "Change Icon Size"),
+                    suffix: "px"
+                )
+                precisionField(
+                    "Label size",
+                    value: undoableDocumentBinding(\.textSize, actionName: "Change Label Size"),
+                    suffix: "px"
+                )
             }
 
             InspectorSection("Window Content") {
-                precisionField("Width", value: $document.canvasWidth, suffix: "px")
-                precisionField("Height", value: $document.canvasHeight, suffix: "px")
+                precisionField(
+                    "Width",
+                    value: undoableDocumentBinding(\.canvasWidth, actionName: "Change Finder Width"),
+                    suffix: "px"
+                )
+                precisionField(
+                    "Height",
+                    value: undoableDocumentBinding(\.canvasHeight, actionName: "Change Finder Height"),
+                    suffix: "px"
+                )
             }
         }
         .formStyle(.grouped)
@@ -552,7 +574,7 @@ struct DesignerView: View {
                 LabeledContent("Filename") {
                     DraftTextField(
                         title: "",
-                        value: $document.outputFilename,
+                        value: undoableDocumentBinding(\.outputFilename, actionName: "Rename Output DMG"),
                         onCancel: clearSelection
                     )
                     .accessibilityLabel("Output DMG filename")
@@ -608,20 +630,29 @@ struct DesignerView: View {
                         .help("Edit the mounted volume name in the Finder preview titlebar.")
                 }
 
-                Picker("Format", selection: $document.diskImageFormat) {
+                Picker(
+                    "Format",
+                    selection: undoableDocumentBinding(\.diskImageFormat, actionName: "Change Disk Image Format")
+                ) {
                     ForEach(DiskImageFormat.allCases) { format in
                         Text(format.displayName).tag(format)
                     }
                 }
 
-                Picker("Compression", selection: $document.diskImageCompression) {
+                Picker(
+                    "Compression",
+                    selection: undoableDocumentBinding(\.diskImageCompression, actionName: "Change Disk Image Compression")
+                ) {
                     ForEach(DiskImageCompression.allCases) { compression in
                         Text(compression.displayName).tag(compression)
                     }
                 }
                 .disabled(!document.diskImageFormat.supportsCompression)
 
-                Picker("Filesystem", selection: $document.diskFilesystem) {
+                Picker(
+                    "Filesystem",
+                    selection: undoableDocumentBinding(\.diskFilesystem, actionName: "Change Disk Filesystem")
+                ) {
                     ForEach(DiskFilesystem.allCases) { filesystem in
                         Text(filesystem.displayName).tag(filesystem)
                     }
@@ -758,8 +789,8 @@ struct DesignerView: View {
             CanvasSplitToolButton(
                 option: $artworkToolOption,
                 isSelected: isArtworkToolActive,
-                mainAction: { activeCanvasTool = .artwork($0) },
-                optionAction: { activeCanvasTool = .artwork($0) },
+                mainAction: activateArtworkTool,
+                optionAction: activateArtworkTool,
                 help: "Artwork"
             )
 
@@ -850,27 +881,36 @@ struct DesignerView: View {
     }
 
     private var workspaceArtboardControls: some View {
-        Form {
-            Section("Workspace Artboard") {
-                Picker("Appearance", selection: $document.workspaceArtboardAppearance) {
-                    ForEach(PreviewAppearance.allCases) { appearance in
-                        Text(appearance.displayName).tag(appearance)
+        ScrollView {
+            VStack(spacing: DesignerTokens.spacingL) {
+                InspectorSection("Workspace Artboard") {
+                    Picker(
+                        "Appearance",
+                        selection: undoableDocumentBinding(\.workspaceArtboardAppearance, actionName: "Change Workspace Appearance")
+                    ) {
+                        ForEach(PreviewAppearance.allCases) { appearance in
+                            Text(appearance.displayName).tag(appearance)
+                        }
                     }
-                }
-                .pickerStyle(.segmented)
+                    .pickerStyle(.segmented)
 
-                Toggle("Grid", isOn: $document.workspaceGridVisible)
+                    InspectorSwitch(
+                        title: "Grid",
+                        isOn: undoableDocumentBinding(\.workspaceGridVisible, actionName: "Toggle Workspace Grid")
+                    )
+                }
 
                 FillInspector(
-                    stack: $document.workspaceArtboardFills,
+                    stack: workspaceArtboardFillsBinding,
                     capabilities: PaintOwner.workspaceArtboard.capabilities.fill,
-                    onChooseImage: choosePaintImageAsset,
-                    isEmbedded: true
+                    onChooseImage: choosePaintImageAsset
                 )
             }
+            .frame(width: 340 - DesignerTokens.inspectorPadding * 2)
+            .padding(DesignerTokens.inspectorPadding)
         }
-        .formStyle(.grouped)
-        .controlSize(.small)
+        .environment(\.inspectorSectionPresentation, .card)
+        .controlSize(.regular)
         .scrollIndicators(.never)
         .frame(width: 340, height: workspaceArtboardControlsHeight)
     }
@@ -1259,6 +1299,7 @@ struct DesignerView: View {
                         selectedItemInspector(id: selectedID)
                     }
                 }
+                .frame(width: max(0, inspectorWidth - DesignerTokens.inspectorPadding * 2))
                 .padding(DesignerTokens.inspectorPadding)
             }
             .environment(\.inspectorSectionPresentation, .card)
@@ -1271,36 +1312,57 @@ struct DesignerView: View {
         Group {
             InspectorSection("Window Content") {
                 HStack(spacing: DesignerTokens.spacingM) {
-                    precisionField("W", value: $document.canvasWidth, suffix: "px")
-                    precisionField("H", value: $document.canvasHeight, suffix: "px")
+                    precisionField(
+                        "W",
+                        value: undoableDocumentBinding(\.canvasWidth, actionName: "Change Finder Width"),
+                        suffix: "px"
+                    )
+                    precisionField(
+                        "H",
+                        value: undoableDocumentBinding(\.canvasHeight, actionName: "Change Finder Height"),
+                        suffix: "px"
+                    )
                 }
             }
 
-            InspectorSection("Appearance") {
-                Toggle("Visible", isOn: $document.finderBackgroundVisible)
+            AppearanceInspector(
+                isVisible: undoableDocumentBinding(\.finderBackgroundVisible, actionName: "Toggle Finder Background")
+            ) {
                 precisionField(
                     "Opacity",
                     value: Binding(
                         get: { document.finderBackgroundOpacity * 100 },
-                        set: { document.finderBackgroundOpacity = min(1, max(0, $0 / 100)) }
+                        set: { value in
+                            let normalized = min(1, max(0, value / 100))
+                            guard document.finderBackgroundOpacity != normalized else { return }
+                            performInspectorMutation("Change Finder Background Opacity") {
+                                document.finderBackgroundOpacity = normalized
+                            }
+                        }
                     ),
                     suffix: "%"
                 )
-                .disabled(!document.finderBackgroundVisible)
             }
 
             InspectorSection("Finder Background") {
-                Picker("Appearance", selection: $document.finderPreviewAppearance) {
+                Picker(
+                    "Appearance",
+                    selection: undoableDocumentBinding(\.finderPreviewAppearance, actionName: "Change Finder Appearance")
+                ) {
                     ForEach(PreviewAppearance.allCases) { appearance in
                         Text(appearance.displayName).tag(appearance)
                     }
                 }
                 .pickerStyle(.segmented)
-                Toggle("Install instruction", isOn: $document.showInstruction)
+                Toggle(
+                    "Install instruction",
+                    isOn: undoableDocumentBinding(\.showInstruction, actionName: "Toggle Install Instruction")
+                )
+                .toggleStyle(.switch)
             }
 
             FillInspector(
-                stack: $document.finderBackgroundFills,
+                stack: finderBackgroundFillsBinding,
                 capabilities: PaintOwner.finderBackground.capabilities.fill,
                 onChooseImage: choosePaintImageAsset
             )
@@ -1325,21 +1387,24 @@ struct DesignerView: View {
 
     private var arrowInspector: some View {
         Group {
-            InspectorSection("Appearance") {
-                Toggle("Visible", isOn: $document.arrowVisible)
+            AppearanceInspector(
+                isVisible: undoableDocumentBinding(\.arrowVisible, actionName: "Toggle Arrow"),
+                blendMode: undoableDocumentBinding(\.arrowBlendMode, actionName: "Change Arrow Blend Mode")
+            ) {
                 precisionField(
                     "Opacity",
                     value: Binding(
                         get: { document.arrowOpacity * 100 },
-                        set: { document.arrowOpacity = min(1, max(0, $0 / 100)) }
+                        set: { value in
+                            let normalized = min(1, max(0, value / 100))
+                            guard document.arrowOpacity != normalized else { return }
+                            performInspectorMutation("Change Arrow Opacity") {
+                                document.arrowOpacity = normalized
+                            }
+                        }
                     ),
                     suffix: "%"
                 )
-                Picker("Blend mode", selection: $document.arrowBlendMode) {
-                    ForEach(LayerBlendMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
             }
 
             InspectorSection("Install Arrow") {
@@ -1413,8 +1478,7 @@ struct DesignerView: View {
         let item = itemBinding(for: id)
         let kind = item.wrappedValue.kind
 
-        InspectorSection("Appearance") {
-            Toggle("Visible", isOn: item.isVisible)
+        AppearanceInspector(isVisible: item.isVisible, blendMode: item.blendMode) {
             precisionField(
                 "Opacity",
                 value: Binding(
@@ -1424,11 +1488,6 @@ struct DesignerView: View {
                 suffix: "%"
             )
             precisionField("Radius", value: item.cornerRadius, suffix: "px")
-            Picker("Blend mode", selection: item.blendMode) {
-                ForEach(LayerBlendMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
         }
 
         InspectorSection("Layout") {
@@ -1503,22 +1562,6 @@ struct DesignerView: View {
                 StrokeInspector(settings: itemStrokeBinding(id: id), geometry: geometry)
             }
         } else if kind == .image {
-            InspectorSection("Layer") {
-                LabeledInspectorControl("Name") {
-                    DraftTextField(
-                        title: "",
-                        value: item.label,
-                        onCancel: clearSelection
-                    )
-                    .accessibilityLabel("Layer name")
-                }
-                Picker("Image sizing", selection: item.imageScaleMode) {
-                    ForEach(ImageScaleMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-            }
-            iconArtworkEditor(id: id)
             FillInspector(
                 stack: itemFillsBinding(id: id),
                 capabilities: PaintOwner.imageLayer.capabilities.fill,
@@ -1550,6 +1593,36 @@ struct DesignerView: View {
         }
     }
 
+    private func performInspectorMutation(_ actionName: String, _ mutation: () -> Void) {
+        let snapshot = document.configuration
+        mutation()
+        guard document.configuration != snapshot else { return }
+        registerUndo(snapshot, actionName: actionName)
+    }
+
+    private func undoableDocumentBinding<Value: Equatable>(
+        _ keyPath: ReferenceWritableKeyPath<DesignDocument, Value>,
+        actionName: String
+    ) -> Binding<Value> {
+        Binding(
+            get: { document[keyPath: keyPath] },
+            set: { newValue in
+                guard document[keyPath: keyPath] != newValue else { return }
+                performInspectorMutation(actionName) {
+                    document[keyPath: keyPath] = newValue
+                }
+            }
+        )
+    }
+
+    private var finderBackgroundFillsBinding: Binding<PaintStack> {
+        undoableDocumentBinding(\.finderBackgroundFills, actionName: "Edit Finder Background Fill")
+    }
+
+    private var workspaceArtboardFillsBinding: Binding<PaintStack> {
+        undoableDocumentBinding(\.workspaceArtboardFills, actionName: "Edit Workspace Fill")
+    }
+
     private func itemFillsBinding(id: UUID) -> Binding<PaintStack> {
         Binding(
             get: {
@@ -1557,8 +1630,12 @@ struct DesignerView: View {
                 return item.fills ?? item.legacyFills ?? .empty
             },
             set: { fills in
-                guard let index = document.items.firstIndex(where: { $0.id == id }) else { return }
-                document.items[index].fills = fills
+                guard let index = document.items.firstIndex(where: { $0.id == id }),
+                      document.items[index].fills != fills else { return }
+                activeCanvasTool = .select
+                performInspectorMutation("Edit Fill") {
+                    document.items[index].fills = fills
+                }
             }
         )
     }
@@ -1570,8 +1647,11 @@ struct DesignerView: View {
                     ?? StrokeSettings.solid(hex: "1F2024", weight: 2, join: .round)
             },
             set: { stroke in
-                guard let index = document.items.firstIndex(where: { $0.id == id }) else { return }
-                document.items[index].stroke = stroke
+                guard let index = document.items.firstIndex(where: { $0.id == id }),
+                      document.items[index].stroke != stroke else { return }
+                performInspectorMutation("Edit Stroke") {
+                    document.items[index].stroke = stroke
+                }
             }
         )
     }
@@ -1590,16 +1670,19 @@ struct DesignerView: View {
         Binding(
             get: { document.items.first(where: { $0.id == id })?.label ?? "" },
             set: { newValue in
-                guard let index = document.items.firstIndex(where: { $0.id == id }) else { return }
-                let previous = document.items[index].label
-                document.items[index].label = newValue
-                if document.items[index].kind == .application,
-                   document.volumeName == previous || ["Your App", "Install", "Aurora App", "Studio App", "Application Not Selected"].contains(document.volumeName) {
-                    let oldVolumeName = document.volumeName
-                    let usedDefaultFilename = document.outputFilename == DesignDocument.defaultOutputFilename(for: oldVolumeName)
-                    document.volumeName = newValue
-                    if usedDefaultFilename {
-                        document.outputFilename = DesignDocument.defaultOutputFilename(for: newValue)
+                guard let index = document.items.firstIndex(where: { $0.id == id }),
+                      document.items[index].label != newValue else { return }
+                performInspectorMutation("Rename Layer") {
+                    let previous = document.items[index].label
+                    document.items[index].label = newValue
+                    if document.items[index].kind == .application,
+                       document.volumeName == previous || ["Your App", "Install", "Aurora App", "Studio App", "Application Not Selected"].contains(document.volumeName) {
+                        let oldVolumeName = document.volumeName
+                        let usedDefaultFilename = document.outputFilename == DesignDocument.defaultOutputFilename(for: oldVolumeName)
+                        document.volumeName = newValue
+                        if usedDefaultFilename {
+                            document.outputFilename = DesignDocument.defaultOutputFilename(for: newValue)
+                        }
                     }
                 }
             }
@@ -1608,31 +1691,34 @@ struct DesignerView: View {
 
     private func typographyInspector(item: Binding<CanvasItem>) -> some View {
         InspectorSection("Typography") {
-            Picker("Font family", selection: item.fontFamily) {
-                Text("System").tag("System")
-                ForEach(NSFontManager.shared.availableFontFamilies, id: \.self) { family in
-                    Text(family).tag(family)
-                }
-            }
-
-            Picker("Weight", selection: item.fontWeight) {
-                ForEach(TextWeight.allCases) { weight in
-                    Text(weight.displayName).tag(weight)
-                }
-            }
-            precisionField("Size", value: item.fontSize, suffix: "px")
+            TypographyPopupField(
+                selection: item.fontFamily,
+                options: ["System"] + NSFontManager.shared.availableFontFamilies,
+                title: { $0 }
+            )
 
             HStack(spacing: DesignerTokens.spacingM) {
-                precisionField("Line", value: item.lineSpacing, suffix: "px")
-                precisionField("Tracking", value: item.letterSpacing, suffix: "px")
+                TypographyPopupField(
+                    selection: item.fontWeight,
+                    options: TextWeight.allCases,
+                    title: { $0.displayName }
+                )
+
+                TypographyNumericField(value: item.fontSize, suffix: "px")
             }
 
-            Picker("Alignment", selection: item.textAlignment) {
-                Image(systemName: "text.alignleft").tag(TextAlignmentOption.leading)
-                Image(systemName: "text.aligncenter").tag(TextAlignmentOption.center)
-                Image(systemName: "text.alignright").tag(TextAlignmentOption.trailing)
+            HStack(alignment: .top, spacing: DesignerTokens.spacingM) {
+                InspectorLabeledColumn("Line height") {
+                    TypographyNumericField(value: item.lineSpacing, suffix: "px")
+                }
+                InspectorLabeledColumn("Letter spacing") {
+                    TypographyNumericField(value: item.letterSpacing, suffix: "px")
+                }
             }
-            .pickerStyle(.segmented)
+
+            InspectorLabeledColumn("Alignment") {
+                TypographyAlignmentControl(selection: item.textAlignment)
+            }
         }
     }
 
@@ -1644,6 +1730,7 @@ struct DesignerView: View {
     private func labelColorControl(_ label: String, id: UUID) -> some View {
         let automatic = document.items.first(where: { $0.id == id })?.labelTextColorIsAutomatic ?? true
         Toggle("Automatic contrast", isOn: automaticLabelColorBinding(for: id))
+            .toggleStyle(.switch)
         if automatic {
             LabeledContent(label) {
                 Label("Automatic", systemImage: "circle.lefthalf.filled")
@@ -1659,11 +1746,14 @@ struct DesignerView: View {
         Binding(
             get: { document.items.first(where: { $0.id == id })?.labelTextColorIsAutomatic ?? true },
             set: { automatic in
-                guard let index = document.items.firstIndex(where: { $0.id == id }) else { return }
-                if !automatic && document.items[index].labelTextColorIsAutomatic {
-                    document.items[index].labelTextHex = resolvedAutomaticLabelHex(for: document.items[index])
+                guard let index = document.items.firstIndex(where: { $0.id == id }),
+                      document.items[index].labelTextColorIsAutomatic != automatic else { return }
+                performInspectorMutation("Change Label Contrast") {
+                    if !automatic && document.items[index].labelTextColorIsAutomatic {
+                        document.items[index].labelTextHex = resolvedAutomaticLabelHex(for: document.items[index])
+                    }
+                    document.items[index].labelTextColorIsAutomatic = automatic
                 }
-                document.items[index].labelTextColorIsAutomatic = automatic
             }
         )
     }
@@ -1680,9 +1770,12 @@ struct DesignerView: View {
         Binding(
             get: { document.items.first(where: { $0.id == id })?.labelTextHex ?? AccessibleContrast.darkForegroundHex },
             set: { newValue in
-                guard let index = document.items.firstIndex(where: { $0.id == id }) else { return }
-                document.items[index].labelTextHex = newValue
-                document.items[index].labelTextColorIsAutomatic = false
+                guard let index = document.items.firstIndex(where: { $0.id == id }),
+                      document.items[index].labelTextHex != newValue || document.items[index].labelTextColorIsAutomatic else { return }
+                performInspectorMutation("Change Label Color") {
+                    document.items[index].labelTextHex = newValue
+                    document.items[index].labelTextColorIsAutomatic = false
+                }
             }
         )
     }
@@ -1752,8 +1845,11 @@ struct DesignerView: View {
         return Binding(
             get: { document.items.first(where: { $0.id == id }) ?? fallback },
             set: { newValue in
-                guard let index = document.items.firstIndex(where: { $0.id == id }) else { return }
-                document.items[index] = newValue
+                guard let index = document.items.firstIndex(where: { $0.id == id }),
+                      document.items[index] != newValue else { return }
+                performInspectorMutation("Edit Layer") {
+                    document.items[index] = newValue
+                }
             }
         )
     }
@@ -1766,6 +1862,7 @@ struct DesignerView: View {
     }
 
     private func selectItem(_ id: UUID, extending: Bool) {
+        activeCanvasTool = .select
         selectedArtwork = nil
         if extending {
             if document.selectedItemIDs.contains(id) {
@@ -2404,6 +2501,19 @@ struct DesignerView: View {
         )
     }
 
+    private func activateArtworkTool(_ option: ArtworkToolOption) {
+        if option == .image {
+            // File-backed artwork is chosen first, then placed at the Finder artboard center. Unlike
+            // drawing tools, it does not need a second canvas click just to open the file panel.
+            activeCanvasTool = .select
+            chooseArtworkImage(
+                at: CGPoint(x: document.canvasWidth / 2, y: document.canvasHeight / 2)
+            )
+        } else {
+            activeCanvasTool = .artwork(option)
+        }
+    }
+
     private func handleCanvasToolTap(_ point: CGPoint) {
         switch activeCanvasTool {
         case .select:
@@ -2709,7 +2819,7 @@ private struct WindowIdentityConfigurator: NSViewRepresentable {
 }
 
 @MainActor
-private func registerDocumentUndo(
+func registerDocumentUndo(
     _ undoManager: UndoManager,
     document: DesignDocument,
     snapshot: DesignConfiguration,
@@ -2721,6 +2831,126 @@ private func registerDocumentUndo(
         registerDocumentUndo(undoManager, document: target, snapshot: inverse, actionName: actionName)
     }
     undoManager.setActionName(actionName)
+}
+
+private struct InspectorLabeledColumn<Content: View>: View {
+    let label: String
+    @ViewBuilder let content: Content
+
+    init(_ label: String, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct TypographyPopupField<Value: Hashable>: View {
+    @Binding var selection: Value
+    let options: [Value]
+    let title: (Value) -> String
+    @State private var presented = false
+
+    var body: some View {
+        InspectorField {
+            InspectorFieldSegment(action: { presented.toggle() }) {
+                Text(title(selection))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+            }
+            .padding(.horizontal, 9)
+        }
+        .popover(isPresented: $presented, arrowEdge: .trailing) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(options, id: \.self) { option in
+                        Button {
+                            selection = option
+                            presented = false
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: selection == option ? "checkmark" : "")
+                                    .frame(width: 12)
+                                Text(title(option))
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+            .frame(width: 260, height: min(300, CGFloat(max(1, options.count)) * 30 + 16))
+        }
+    }
+}
+
+private struct TypographyAlignmentControl: View {
+    @Binding var selection: TextAlignmentOption
+
+    private let options = TextAlignmentOption.allCases
+
+    var body: some View {
+        InspectorField {
+            ForEach(Array(options.enumerated()), id: \.element) { index, option in
+                Button {
+                    selection = option
+                } label: {
+                    Image(systemName: option.systemImage)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(selection == option ? Color.accentColor : Color.clear)
+                        .foregroundStyle(selection == option ? Color.white : Color.primary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if index < options.count - 1 {
+                    InspectorFieldSeparator()
+                }
+            }
+        }
+    }
+}
+
+private extension TextAlignmentOption {
+    var systemImage: String {
+        switch self {
+        case .leading: "text.alignleft"
+        case .center: "text.aligncenter"
+        case .trailing: "text.alignright"
+        }
+    }
+}
+
+private struct TypographyNumericField: View {
+    @Binding var value: Double
+    let suffix: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        InspectorField(isFocused: focused) {
+            InspectorFieldValueSegment(focus: $focused, unit: suffix) {
+                TextField("", value: $value, format: .number.precision(.fractionLength(0...2)))
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.trailing)
+                    .frame(minWidth: 34)
+            }
+        }
+    }
 }
 
 private struct ApplicationSignatureDetails {

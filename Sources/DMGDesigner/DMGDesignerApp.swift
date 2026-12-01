@@ -99,7 +99,7 @@ struct DMGDesignerApp: App {
         WindowGroup("DMG Studio") {
             RootView()
         }
-        .defaultSize(width: 1240, height: 820)
+        .defaultSize(width: 1280, height: 820)
         .windowResizability(.contentMinSize)
         .commands {
             ProjectCommands()

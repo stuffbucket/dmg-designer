@@ -126,17 +126,53 @@ enum ImageScaleMode: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 enum LayerBlendMode: String, Codable, CaseIterable, Identifiable, Sendable {
-    case normal, multiply, screen, overlay
+    case normal
+    case darken, multiply, colorBurn
+    case lighten, screen, colorDodge
+    case overlay, softLight, hardLight
+    case difference, exclusion
 
     var id: String { rawValue }
-    var displayName: String { rawValue.capitalized }
+
+    var displayName: String {
+        switch self {
+        case .normal: "Normal"
+        case .darken: "Darken"
+        case .multiply: "Multiply"
+        case .colorBurn: "Color Burn"
+        case .lighten: "Lighten"
+        case .screen: "Screen"
+        case .colorDodge: "Color Dodge"
+        case .overlay: "Overlay"
+        case .softLight: "Soft Light"
+        case .hardLight: "Hard Light"
+        case .difference: "Difference"
+        case .exclusion: "Exclusion"
+        }
+    }
+
+    static let menuSections: [[LayerBlendMode]] = [
+        [.normal],
+        [.darken, .multiply, .colorBurn],
+        [.lighten, .screen, .colorDodge],
+        [.overlay, .softLight, .hardLight],
+        [.difference, .exclusion],
+    ]
 
     var swiftUIValue: BlendMode {
         switch self {
         case .normal: .normal
+        case .darken: .darken
         case .multiply: .multiply
+        case .colorBurn: .colorBurn
+        case .lighten: .lighten
         case .screen: .screen
+        case .colorDodge: .colorDodge
         case .overlay: .overlay
+        case .softLight: .softLight
+        case .hardLight: .hardLight
+        case .difference: .difference
+        case .exclusion: .exclusion
         }
     }
 }
