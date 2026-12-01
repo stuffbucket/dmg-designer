@@ -11,6 +11,7 @@ public struct StudioColorPicker: View {
     private let title: String
     private let opacity: Binding<Double>?
     private let swatches: [String]
+    private let inline: Bool
 
     @State private var isPresented = false
     @State private var hue: Double
@@ -37,12 +38,14 @@ public struct StudioColorPicker: View {
         _ title: String,
         hex: Binding<String>,
         opacity: Binding<Double>? = nil,
-        swatches: [String] = StudioColorPicker.defaultSwatches
+        swatches: [String] = StudioColorPicker.defaultSwatches,
+        inline: Bool = false
     ) {
         self.title = title
         self._hex = hex
         self.opacity = opacity
         self.swatches = swatches.compactMap(Self.normalizedHex)
+        self.inline = inline
 
         let normalized = Self.normalizedHex(hex.wrappedValue) ?? "000000"
         let components = Self.hsvComponents(for: normalized)
@@ -52,52 +55,60 @@ public struct StudioColorPicker: View {
         self._hexDraft = State(initialValue: normalized)
     }
 
+    @ViewBuilder
     public var body: some View {
-        LabeledContent {
-            Button {
-                isPresented.toggle()
-            } label: {
-                HStack(spacing: DesignerTokens.spacingXS) {
-                    StudioColorWell(color: selectedColor, opacity: resolvedOpacity)
-                        .frame(width: 18, height: 16)
-
-                    Text("#\(displayHex)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 7, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+        if inline {
+            pickerPanel
+                .onChange(of: hex) { _, newValue in
+                    synchronize(with: newValue)
                 }
-                .padding(.horizontal, 5)
-                .frame(height: DesignerTokens.controlHeight)
-                .contentShape(Rectangle())
-                .background(
-                    Color(nsColor: .controlBackgroundColor),
-                    in: RoundedRectangle(cornerRadius: DesignerTokens.cornerRadius - 3)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: DesignerTokens.cornerRadius - 3)
-                        .stroke(.separator.opacity(0.75), lineWidth: 1)
+        } else {
+            LabeledContent {
+                Button {
+                    isPresented.toggle()
+                } label: {
+                    HStack(spacing: DesignerTokens.spacingXS) {
+                        StudioColorWell(color: selectedColor, opacity: resolvedOpacity)
+                            .frame(width: 18, height: 16)
+
+                        Text("#\(displayHex)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 7, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 5)
+                    .frame(height: DesignerTokens.controlHeight)
+                    .contentShape(Rectangle())
+                    .background(
+                        Color(nsColor: .controlBackgroundColor),
+                        in: RoundedRectangle(cornerRadius: DesignerTokens.cornerRadius - 3)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: DesignerTokens.cornerRadius - 3)
+                            .stroke(.separator.opacity(0.75), lineWidth: 1)
+                    }
                 }
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .popover(isPresented: $isPresented, arrowEdge: .trailing) {
-                pickerPanel
-            }
-            .accessibilityLabel(title)
-            .accessibilityValue("#\(displayHex)")
-        } label: {
-            Text(title)
-                .lineLimit(1)
+                .buttonStyle(.plain)
                 .fixedSize(horizontal: true, vertical: false)
-        }
-        .frame(minHeight: DesignerTokens.controlHeight)
-        .onChange(of: hex) { _, newValue in
-            synchronize(with: newValue)
+                .popover(isPresented: $isPresented, arrowEdge: .trailing) {
+                    pickerPanel
+                }
+                .accessibilityLabel(title)
+                .accessibilityValue("#\(displayHex)")
+            } label: {
+                Text(title)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(minHeight: DesignerTokens.controlHeight)
+            .onChange(of: hex) { _, newValue in
+                synchronize(with: newValue)
+            }
         }
     }
 
@@ -109,7 +120,7 @@ public struct StudioColorPicker: View {
                 value: $value,
                 onChange: updateHexFromHSV
             )
-            .frame(height: 142)
+            .frame(height: inline ? 220 : 142)
 
             StudioChannelSlider(
                 value: $hue,
@@ -141,7 +152,7 @@ public struct StudioColorPicker: View {
             }
         }
         .padding(DesignerTokens.inspectorPadding)
-        .frame(width: 238)
+        .frame(width: inline ? 330 : 238)
         .onAppear {
             synchronize(with: hex)
         }

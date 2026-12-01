@@ -28,14 +28,14 @@ struct FillInspector: View {
                 Text(title)
                     .font(.headline)
                 Spacer()
-                Menu {
-                    addPaintMenu
+                Button {
+                    addPaint(.solid)
                 } label: {
                     Image(systemName: "plus")
+                        .frame(width: 24, height: 24)
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Add \(title.lowercased())")
+                .buttonStyle(.borderless)
+                .help("Add solid \(title.lowercased())")
             }
 
             if stack.paints.isEmpty {
@@ -89,63 +89,9 @@ struct FillInspector: View {
                             capabilities: capabilities,
                             onChooseImage: onChooseImage
                         )
-                        .frame(width: 300)
+                        .frame(width: 360)
                     }
                 }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var addPaintMenu: some View {
-        if capabilities.allowedKinds.contains(.solid) {
-            Menu("Solid Colors", systemImage: "square.fill") {
-                Button("Custom Color…") { addPaint(.solid) }
-                Divider()
-                ForEach(StudioColorPicker.defaultSwatches, id: \.self) { hex in
-                    Button("#\(hex)") { appendPaint(.solid(hex: hex)) }
-                }
-            }
-        }
-
-        if capabilities.allowedKinds.contains(.gradient) {
-            Menu("Gradients", systemImage: "square.bottomhalf.filled") {
-                Button("Custom Linear Gradient…") { addPaint(.gradient) }
-                Divider()
-                ForEach(ArtboardGradient.presets) { preset in
-                    Button(preset.name) {
-                        let generated = GeneratedPaint.gradientPreset(id: preset.id)
-                        if let gradient = GeneratedPaintCatalog.convertedToGradient(generated) {
-                            appendPaint(.gradient(gradient))
-                        }
-                    }
-                }
-            }
-        }
-
-        if capabilities.allowedKinds.contains(.image) {
-            Button("Image…", systemImage: "photo") { addPaint(.image) }
-        }
-
-        if capabilities.allowedGenerators.contains(.finderTemplate) {
-            Menu("Templates", systemImage: "rectangle.on.rectangle") {
-                ForEach(BackgroundStyle.allCases) { style in
-                    Button(style.displayName) {
-                        appendPaint(.generated(.finderTemplate(style: style, accentHex: "4E7BFB")))
-                    }
-                }
-            }
-        }
-
-        if capabilities.allowedGenerators.contains(.grain) {
-            Button("Grain", systemImage: "circle.grid.3x3") {
-                appendPaint(.generated(.grain(), opacity: 0.15))
-            }
-        }
-
-        if capabilities.allowedGenerators.contains(.webPage) {
-            Button("Web Page…", systemImage: "globe") {
-                appendPaint(.generated(.webPage(url: "https://")))
             }
         }
     }
@@ -336,45 +282,127 @@ private struct PaintEditor: View {
     var onChooseImage: (() -> PaintAssetReference?)?
 
     var body: some View {
-        Form {
-            Picker("Blend", selection: $paint.blendMode) {
-                ForEach(PaintBlendMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ForEach(editableKinds) { kind in
+                    Button {
+                        selectPaintKind(kind)
+                    } label: {
+                        Image(systemName: kind.descriptor.systemImage)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(PaintTypeButtonStyle(isSelected: paint.content.kind == kind))
+                    .help(kind.descriptor.displayName)
+                    .accessibilityLabel(kind.descriptor.displayName)
                 }
+                Spacer()
             }
+            .padding(DesignerTokens.inspectorPadding)
 
-            switch paint.content {
-            case .solid:
-                solidEditor
-            case .gradient:
-                gradientEditor
-            case .image:
-                imageEditor
-            case .generated:
-                generatedEditor
-            case .unsupported(let unsupported):
-                ContentUnavailableView(
-                    "Unsupported Fill",
-                    systemImage: "questionmark.square.dashed",
-                    description: Text("This version cannot edit ‘\(unsupported.type)’, but its data will be preserved.")
-                )
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignerTokens.spacingM) {
+                    LabeledInspectorControl("Blend") {
+                        Picker("", selection: $paint.blendMode) {
+                            ForEach(PaintBlendMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+
+                    editorContent
+                }
+                .padding(DesignerTokens.inspectorPadding)
             }
+            .frame(maxHeight: 560)
         }
-        .formStyle(.grouped)
-        .controlSize(.small)
+        .controlSize(.regular)
+    }
+
+    private var editableKinds: [PaintKind] {
+        [PaintKind.solid, .gradient, .image].filter(capabilities.allowedKinds.contains)
+    }
+
+    @ViewBuilder
+    private var editorContent: some View {
+        switch paint.content {
+        case .solid:
+            solidEditor
+        case .gradient:
+            gradientEditor
+        case .image:
+            imageEditor
+        case .generated:
+            generatedEditor
+        case .unsupported(let unsupported):
+            ContentUnavailableView(
+                "Unsupported Fill",
+                systemImage: "questionmark.square.dashed",
+                description: Text("This version cannot edit ‘\(unsupported.type)’, but its data will be preserved.")
+            )
+        }
+    }
+
+    private func selectPaintKind(_ kind: PaintKind) {
+        guard paint.content.kind != kind else { return }
+        switch kind {
+        case .solid:
+            paint.content = .solid(SolidPaint(representativeColor))
+        case .gradient:
+            let start = representativeColor
+            let end = start.interpolated(to: .black, amount: 0.45)
+            paint.content = .gradient(GradientPaint(kind: .linear, from: start, to: end))
+        case .image:
+            guard let asset = onChooseImage?() else { return }
+            paint.content = .image(ImageAssetPaint(asset: asset))
+        case .generated, .video, .pattern, .noise, .libraryStyle, .generatedImage:
+            break
+        }
+    }
+
+    private var representativeColor: PaintColor {
+        switch paint.content {
+        case .solid(let solid):
+            return solid.color.resolved(against: nil)
+        case .gradient(let gradient):
+            return gradient.stops.first?.color ?? PaintColor(hex: "D9D9D9") ?? .white
+        case .generated(let generated):
+            if let gradient = GeneratedPaintCatalog.convertedToGradient(generated) {
+                return gradient.stops.first?.color ?? .white
+            }
+            return PaintColor(hex: "D9D9D9") ?? .white
+        case .image, .unsupported:
+            return PaintColor(hex: "D9D9D9") ?? .white
+        }
     }
 
     private var solidEditor: some View {
         Group {
-            StudioColorPicker("Color", hex: solidHex, opacity: solidAlpha)
+            StudioColorPicker("Color", hex: solidHex, opacity: solidAlpha, inline: true)
             if capabilities.allowsAutomaticColor {
-                Toggle("Automatic contrast", isOn: automaticColor)
+                InspectorSwitch(title: "Automatic contrast", isOn: automaticColor)
             }
         }
     }
 
     private var gradientEditor: some View {
         Group {
+            LabeledInspectorControl("Preset") {
+                Menu("Choose…") {
+                    ForEach(ArtboardGradient.presets) { preset in
+                        Button(preset.name) {
+                            let generated = GeneratedPaint.gradientPreset(id: preset.id)
+                            if let gradient = GeneratedPaintCatalog.convertedToGradient(generated) {
+                                paint.content = .gradient(gradient)
+                            }
+                        }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+            }
+
             Picker("Type", selection: gradientKind) {
                 ForEach(GradientPaintKind.allCases) { kind in
                     Text(kind.displayName).tag(kind)
@@ -658,6 +686,25 @@ private struct PaintEditor: View {
         var value = imageValue
         body(&value)
         paint.content = .image(value)
+    }
+}
+
+private struct PaintTypeButtonStyle: ButtonStyle {
+    let isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+            .background {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .opacity(configuration.isPressed ? 0.68 : 1)
     }
 }
 

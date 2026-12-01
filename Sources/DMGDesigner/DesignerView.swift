@@ -1781,57 +1781,74 @@ struct DesignerView: View {
     }
 
     private func iconArtworkEditor(id: UUID) -> some View {
-        let itemBinding = itemBinding(for: id)
-        let item = itemBinding.wrappedValue
-        return InspectorSection(item.kind == .image ? "Image" : "Icon") {
+        let item = itemBinding(for: id).wrappedValue
+        let displayedIcon = resolvedIcons[item.id] ?? applicationBundleIcon
+        let customFilename = item.customIconPath.map { URL(fileURLWithPath: $0).lastPathComponent }
+
+        return InspectorSection("Icon") {
             HStack(spacing: DesignerTokens.spacingM) {
                 Group {
-                    if let image = resolvedIcons[item.id] {
-                        Image(nsImage: image)
+                    if let displayedIcon {
+                        Image(nsImage: displayedIcon)
                             .resizable()
                             .interpolation(.high)
                             .scaledToFit()
                     } else {
-                        Image(systemName: item.kind == .image ? "photo" : "app.fill")
+                        Image(systemName: "app.dashed")
                             .resizable()
                             .scaledToFit()
                             .foregroundStyle(.secondary)
-                            .padding(8)
+                            .padding(10)
                     }
                 }
-                .frame(width: 48, height: 48)
+                .frame(width: 52, height: 52)
+                .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(.separator.opacity(0.65), lineWidth: 1)
+                }
 
-                Text(item.customIconPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? (item.kind == .application ? "Application icon" : "No asset selected"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(customFilename ?? "Application icon")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(customFilename != nil
+                         ? "Custom artwork"
+                         : (document.sourceAppPath == nil ? "Choose an app or custom icon" : "From application bundle"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            LabeledContent("Asset") {
-                HStack(spacing: DesignerTokens.spacingS) {
-                    Button("Choose…") {
+            HStack(spacing: DesignerTokens.spacingS) {
+                Button(customFilename == nil ? "Choose Custom…" : "Replace…") {
+                    if let index = document.items.firstIndex(where: { $0.id == id }) {
+                        chooseIconAsset(for: index)
+                    }
+                }
+                .buttonStyle(.bordered)
+
+                if customFilename != nil {
+                    Button("Use App Icon") {
                         if let index = document.items.firstIndex(where: { $0.id == id }) {
-                            chooseIconAsset(for: index)
+                            restoreApplicationIcon(for: index)
                         }
                     }
-                    if item.kind == .application && item.customIconPath != nil {
-                        Button("Use App Icon") {
-                            if let index = document.items.firstIndex(where: { $0.id == id }) {
-                                restoreApplicationIcon(for: index)
-                            }
-                        }
-                        .disabled(!applicationHasReadableIcon)
-                        .help(
-                            document.sourceAppPath == nil
-                                ? "Choose an application bundle first."
-                                : (!applicationHasReadableIcon
-                                    ? "The selected application has no readable icon."
-                                    : "Restore the selected application bundle’s icon.")
-                        )
-                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!applicationHasReadableIcon)
+                    .help(
+                        document.sourceAppPath == nil
+                            ? "Choose an application bundle first."
+                            : (!applicationHasReadableIcon
+                                ? "The selected application has no readable icon."
+                                : "Restore the selected application bundle’s icon.")
+                    )
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
