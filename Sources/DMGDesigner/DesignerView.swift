@@ -23,7 +23,6 @@ struct DesignerView: View {
     @State private var workspaceWebFailure: String?
     @State private var sidebarPanel: SidebarPanel = .layers
     @State private var collapsedLayerGroupIDs: Set<UUID> = []
-    @State private var sizeStatusHovered = false
     @State private var exportAfterBuildSheetDismisses = false
     @AppStorage("canvasTool.content") private var contentToolOption: ContentToolOption = .application
     @AppStorage("canvasTool.artwork") private var artworkToolOption: ArtworkToolOption = .image
@@ -33,11 +32,6 @@ struct DesignerView: View {
     private var activeCanvasTool: CanvasEditorTool {
         get { selection.activeTool }
         nonmutating set { selection.activeTool = newValue }
-    }
-
-    private var resizeHandleItemID: UUID? {
-        get { selection.resizeHandleItemID }
-        nonmutating set { selection.resizeHandleItemID = newValue }
     }
 
     init(document: DesignDocument, onShowTemplates: @escaping () -> Void) {
@@ -244,112 +238,19 @@ struct DesignerView: View {
     }
 
     private var canvasWorkspace: some View {
-        GeometryReader { proxy in
-            let availableWidth = max(300, proxy.size.width - 80)
-            let availableHeight = max(300, proxy.size.height - 110)
-            let scale = min(1.18, min(availableWidth / document.canvasWidth, availableHeight / (document.canvasHeight + 34)))
-
-            ZStack {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: clearSelection)
-
-                WorkspaceArtboardView(
-                    fills: document.workspaceArtboardFills,
-                    appearance: document.workspaceArtboardAppearance,
-                    onWebLoadingChange: { loading in
-                        workspaceWebLoading = loading
-                    },
-                    onWebFailure: reportWorkspaceWebFailure
-                )
-                if document.workspaceGridVisible {
-                    WorkspaceGridOverlay(appearance: document.workspaceArtboardAppearance)
-                }
-                FinderWindowPreview(
-                    style: document.style,
-                    accentHex: document.accentHex,
-                    volumeName: document.volumeName,
-                    canvasWidth: document.canvasWidth,
-                    canvasHeight: document.canvasHeight,
-                    items: document.items,
-                    layerTree: displayedLayerTree,
-                    iconSize: document.iconSize,
-                    textSize: document.textSize,
-                    showInstruction: document.showInstruction,
-                    finderBackgroundVisible: document.finderBackgroundVisible,
-                    finderBackgroundOpacity: document.finderBackgroundOpacity,
-                    finderBackgroundFills: document.finderBackgroundFills,
-                    selectedItemIDs: document.selectedItemIDs,
-                    resizeHandleItemID: resizeHandleItemID,
-                    finderPreviewAppearance: document.finderPreviewAppearance,
-                    iconProvider: { item in assets[item.id] },
-                    labelBackgroundProvider: { item in effectiveFinderBackgroundHex(for: item) },
-                    itemGesture: { item in canvasInteraction.dragGesture(for: item, scale: scale) },
-                    resizeGesture: { item, handle in
-                        canvasInteraction.resizeGesture(for: item, handle: handle, scale: scale)
-                    },
-                    onSelectBackground: clearSelection,
-                    onCanvasTap: handleCanvasToolTap,
-                    onVolumeNameChange: { document.volumeName = $0 },
-                    onCancelEditing: clearSelection,
-                    onSelect: { selectCanvasItem($0, extending: NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.shift)) }
-                )
-                .scaleEffect(scale)
-
-                if workspaceWebLoading {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            ProgressView()
-                                .controlSize(.small)
-                                .padding(8)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                                .accessibilityLabel("Loading workspace web page")
-                        }
-                        Spacer()
-                    }
-                    .padding(16)
-                    .allowsHitTesting(false)
-                }
-            }
-            .frame(width: proxy.size.width, height: proxy.size.height)
-            .overlay(alignment: .top) {
-                canvasToolPalette
-                    .padding(.top, 14)
-            }
-            .overlay(alignment: .bottom) {
-                Button {
-                    clearSelection()
-                    sidebarPanel = .finder
-                } label: {
-                    HStack(spacing: 10) {
-                        Label("\(Int(document.canvasWidth)) × \(Int(document.canvasHeight)) px", systemImage: "rectangle.dashed")
-                        Rectangle()
-                            .fill(Color.primary)
-                            .frame(width: 1, height: 12)
-                            .accessibilityHidden(true)
-                        Label("Retina 2×", systemImage: "sparkles")
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.primary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay {
-                        Capsule()
-                            .stroke(Color.primary, lineWidth: sizeStatusHovered ? 1.5 : 1)
-                    }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .onHover { sizeStatusHovered = $0 }
-                .pointingHandOnHover()
-                .help("Open Finder settings to edit window width and height")
-                .accessibilityLabel("Finder window size, \(Int(document.canvasWidth)) by \(Int(document.canvasHeight)) pixels, Retina two times")
-                .accessibilityHint("Opens the editable Finder width and height controls")
-                .zIndex(20)
-                .padding(.bottom, 14)
-            }
+        DesignerCanvasWorkspace(
+            document: document,
+            layerTree: displayedLayerTree,
+            mutations: mutations,
+            selection: selection,
+            assets: assets,
+            interaction: canvasInteraction,
+            webLoading: $workspaceWebLoading,
+            onWebFailure: reportWorkspaceWebFailure,
+            onCanvasToolTap: handleCanvasToolTap,
+            onOpenFinderSettings: { sidebarPanel = .finder }
+        ) {
+            canvasToolPalette
         }
     }
 
@@ -368,10 +269,6 @@ struct DesignerView: View {
                 assets.sampledHex(asset: asset, at: item, document: document)
             }
         )
-    }
-
-    private func effectiveFinderBackgroundHex(for item: CanvasItem) -> String {
-        finderBackgroundResolver.effectiveHex(for: item)
     }
 
     private var inspector: some View {
@@ -401,14 +298,6 @@ struct DesignerView: View {
 
     private func reportStatus(_ message: String) {
         statusMessage = message
-    }
-
-    private func selectCanvasItem(_ id: UUID, extending: Bool) {
-        selection.selectCanvasItem(id, extending: extending)
-    }
-
-    private func selectItem(_ id: UUID, extending: Bool) {
-        selection.selectLayer(id, extending: extending)
     }
 
     private func clearSelection() {
