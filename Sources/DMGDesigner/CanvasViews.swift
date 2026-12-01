@@ -26,12 +26,14 @@ struct FinderWindowPreview: View {
     let canvasWidth: Double
     let canvasHeight: Double
     let items: [CanvasItem]
+    var layerTree: LayerTree? = nil
     let iconSize: Double
     let textSize: Double
     let showGrain: Bool
     let showInstruction: Bool
     var finderBackgroundVisible: Bool = true
     var finderBackgroundOpacity: Double = 1
+    var finderBackgroundFills: PaintStack? = nil
     var arrowVisible: Bool = true
     var arrowOpacity: Double = 1
     var arrowBlendMode: LayerBlendMode = .normal
@@ -61,12 +63,34 @@ struct FinderWindowPreview: View {
     var resizeGesture: ((CanvasItem, ResizeHandle) -> AnyGesture<DragGesture.Value>)? = nil
     var onSelectArrow: (() -> Void)? = nil
     var onSelectBackground: (() -> Void)? = nil
+    var onCanvasTap: ((CGPoint) -> Void)? = nil
     var onVolumeNameChange: ((String) -> Void)? = nil
     var onCancelEditing: (() -> Void)? = nil
     var onSelect: ((UUID) -> Void)?
 
     @State private var hoveredItemID: UUID?
     @State private var arrowHovered = false
+
+    private var itemsBackToFront: [CanvasItem] {
+        let lookup = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        if let layerTree {
+            return layerTree.leavesBackToFront.compactMap { leaf in
+                guard case .layer(let id) = leaf,
+                      let item = lookup[id],
+                      layerTree.isEffectivelyVisible(id, isLayerVisible: { lookup[$0]?.isVisible ?? true }) else {
+                    return nil
+                }
+                return item
+            }
+        }
+        return items.enumerated()
+            .sorted { lhs, rhs in
+                lhs.element.zIndex == rhs.element.zIndex
+                    ? lhs.offset < rhs.offset
+                    : lhs.element.zIndex < rhs.element.zIndex
+            }
+            .map(\.element)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -75,31 +99,48 @@ struct FinderWindowPreview: View {
                 Color.white
 
                 if finderBackgroundVisible {
-                    FinderBackgroundView(
-                        style: style,
-                        accentHex: accentHex,
-                        volumeName: volumeName,
-                        canvasWidth: canvasWidth,
-                        canvasHeight: canvasHeight,
-                        showGrain: showGrain,
-                        showInstruction: showInstruction,
-                        customImage: finderBackgroundImage,
-                        imageScaleMode: finderBackgroundScaleMode,
-                        source: finderBackgroundSource,
-                        colorHex: finderBackgroundColorHex,
-                        gradientID: finderBackgroundGradientID,
-                        webURL: finderBackgroundWebURL
-                    )
-                    .opacity(min(1, max(0, finderBackgroundOpacity)))
+                    if let finderBackgroundFills {
+                        FillStackView(stack: finderBackgroundFills)
+                            .environment(\.paintRenderQuality, .interactive)
+                            .environment(\.generatedPaintRenderer, finderGeneratedPaintRenderer.withFallback(.builtIn))
+                            .frame(width: canvasWidth, height: canvasHeight)
+                            .opacity(min(1, max(0, finderBackgroundOpacity)))
+                    } else {
+                        FinderBackgroundView(
+                            style: style,
+                            accentHex: accentHex,
+                            volumeName: volumeName,
+                            canvasWidth: canvasWidth,
+                            canvasHeight: canvasHeight,
+                            showGrain: showGrain,
+                            showInstruction: showInstruction,
+                            customImage: finderBackgroundImage,
+                            imageScaleMode: finderBackgroundScaleMode,
+                            source: finderBackgroundSource,
+                            colorHex: finderBackgroundColorHex,
+                            gradientID: finderBackgroundGradientID,
+                            webURL: finderBackgroundWebURL
+                        )
+                        .opacity(min(1, max(0, finderBackgroundOpacity)))
+                    }
                 }
 
                 Color.clear
                     .contentShape(Rectangle())
-                    .onTapGesture { onSelectBackground?() }
+                    .gesture(
+                        SpatialTapGesture()
+                            .onEnded { value in
+                                if let onCanvasTap {
+                                    onCanvasTap(value.location)
+                                } else {
+                                    onSelectBackground?()
+                                }
+                            }
+                    )
 
                 installArrow
 
-                ForEach(items) { item in
+                ForEach(itemsBackToFront) { item in
                     if item.isVisible && (!item.isInstallInstruction || showInstruction) {
                         let itemWidth = item.kind.isArtwork ? max(item.width, 24) + 12 : (item.width > 0 ? item.width : iconSize) + 48
                         let itemHeight = item.kind.isArtwork ? max(item.height, 24) + 12 : (item.height > 0 ? item.height : iconSize) + textSize + 34
@@ -133,7 +174,6 @@ struct FinderWindowPreview: View {
                         .frame(width: itemWidth, height: itemHeight)
                         .position(x: item.x, y: item.y)
                         .blendMode(item.blendMode.swiftUIValue)
-                        .zIndex(item.zIndex)
                     }
                 }
             }
@@ -169,6 +209,55 @@ struct FinderWindowPreview: View {
             width: canvasWidth,
             height: canvasHeight
         )
+    }
+
+    private var finderGeneratedPaintRenderer: GeneratedPaintRenderer {
+        let fallbackStyle = style
+        let fallbackAccent = accentHex
+        let currentVolumeName = volumeName
+        let instructionVisible = showInstruction
+        return GeneratedPaintRenderer { paint, size in
+            switch paint.generator {
+            case .finderTemplate:
+                return AnyView(
+                    FinderBackgroundView(
+                        style: paint.templateStyle ?? fallbackStyle,
+                        accentHex: paint.templateAccentHex ?? fallbackAccent,
+                        volumeName: currentVolumeName,
+                        canvasWidth: size.width,
+                        canvasHeight: size.height,
+                        showGrain: false,
+                        showInstruction: instructionVisible,
+                        customImage: nil,
+                        imageScaleMode: .fill,
+                        source: .template,
+                        colorHex: "FFFFFF",
+                        gradientID: ArtboardGradient.defaultID,
+                        webURL: ""
+                    )
+                )
+            case .webPage:
+                return AnyView(
+                    FinderBackgroundView(
+                        style: fallbackStyle,
+                        accentHex: fallbackAccent,
+                        volumeName: currentVolumeName,
+                        canvasWidth: size.width,
+                        canvasHeight: size.height,
+                        showGrain: false,
+                        showInstruction: instructionVisible,
+                        customImage: nil,
+                        imageScaleMode: .fill,
+                        source: .web,
+                        colorHex: "FFFFFF",
+                        gradientID: ArtboardGradient.defaultID,
+                        webURL: paint.webURL ?? ""
+                    )
+                )
+            default:
+                return nil
+            }
+        }
     }
 
     private var previewColorScheme: ColorScheme {
@@ -221,7 +310,8 @@ struct FinderWindowPreview: View {
 
     @ViewBuilder
     private var installArrow: some View {
-        if arrowVisible && arrowStyle != .none {
+        if !items.contains(where: { $0.templateRole == .installArrow }),
+           arrowVisible && arrowStyle != .none {
             ZStack {
                 InstallArrowView(
                     style: arrowStyle,
@@ -493,29 +583,52 @@ struct InstallerItemView: View {
     private var artworkContent: some View {
         switch item.kind {
         case .image:
-            if let appIcon {
+            if let fills = item.fills ?? item.legacyFills, !fills.isVisuallyEmpty {
+                FillStackView(stack: fills)
+            } else if let appIcon {
                 artworkImage(appIcon)
             } else {
                 ContentUnavailableView("Choose Image", systemImage: "photo", description: Text("Select this layer in the inspector"))
             }
         case .text:
-            Text(item.label)
+            let text = Text(item.label)
                 .font(item.fontFamily == "System" ? .system(size: item.fontSize) : .custom(item.fontFamily, size: item.fontSize))
                 .fontWeight(item.fontWeight.fontWeight)
                 .tracking(item.letterSpacing)
                 .lineSpacing(item.lineSpacing)
-                .foregroundStyle(Color(hex: labelForegroundHex))
                 .multilineTextAlignment(item.textAlignment.textAlignment)
                 .frame(maxWidth: .infinity, alignment: textFrameAlignment)
+            if let fills = item.fills, !fills.isVisuallyEmpty {
+                text.foregroundPaintStack(fills, automaticBackdrop: PaintColor(hex: backgroundHex))
+            } else {
+                text.foregroundStyle(Color(hex: labelForegroundHex))
+            }
         case .symbol:
-            Image(systemName: item.symbolName)
+            let symbol = Image(systemName: item.symbolName)
                 .resizable()
                 .scaledToFit()
-                .foregroundStyle(Color(hex: labelForegroundHex))
                 .padding(10)
+            if let fills = item.fills, !fills.isVisuallyEmpty {
+                symbol.foregroundPaintStack(fills, automaticBackdrop: PaintColor(hex: backgroundHex))
+            } else {
+                symbol.foregroundStyle(Color(hex: labelForegroundHex))
+            }
         case .shape:
-            RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous)
-                .fill(Color(hex: item.labelBackdropHex))
+            VectorLayerView(
+                geometry: item.geometry ?? .rectangle(cornerRadius: item.cornerRadius),
+                fills: item.fills ?? item.legacyFills ?? .empty,
+                stroke: item.stroke,
+                automaticBackdrop: PaintColor(hex: backgroundHex)
+            )
+        case .path:
+            if let geometry = item.geometry {
+                VectorLayerView(
+                    geometry: geometry,
+                    fills: item.fills ?? .empty,
+                    stroke: item.stroke,
+                    automaticBackdrop: PaintColor(hex: backgroundHex)
+                )
+            }
         default:
             EmptyView()
         }
@@ -630,7 +743,7 @@ struct InstallerItemView: View {
                     .foregroundStyle(.blue)
                     .padding(8)
             }
-        case .image, .text, .symbol, .shape:
+        case .image, .text, .symbol, .shape, .path:
             EmptyView()
         }
     }
@@ -646,20 +759,46 @@ struct WorkspaceArtboardView: View {
     let imageScaleMode: ImageScaleMode
     let webURL: URL?
     let appearance: PreviewAppearance
+    var fills: PaintStack? = nil
     var onWebLoadingChange: (Bool) -> Void = { _ in }
     var onWebFailure: (Error) -> Void = { _ in }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                Color(hex: colorHex)
-                content(size: proxy.size)
+                if let fills {
+                    FillStackView(stack: fills)
+                        .environment(\.paintRenderQuality, .interactive)
+                        .environment(\.generatedPaintRenderer, workspaceGeneratedPaintRenderer.withFallback(.builtIn))
+                } else {
+                    Color(hex: colorHex)
+                    content(size: proxy.size)
+                }
                 appearanceOverlay
             }
         }
         .environment(\.colorScheme, colorScheme)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private var workspaceGeneratedPaintRenderer: GeneratedPaintRenderer {
+        let currentAppearance = appearance
+        let loadingChange = onWebLoadingChange
+        let failure = onWebFailure
+        return GeneratedPaintRenderer { paint, _ in
+            guard paint.generator == .webPage,
+                  let value = paint.webURL,
+                  let url = URL(string: value) else { return nil }
+            return AnyView(
+                WebBackgroundView(
+                    url: url,
+                    appearance: currentAppearance,
+                    onLoadingChange: loadingChange,
+                    onFailure: failure
+                )
+            )
+        }
     }
 
     @ViewBuilder

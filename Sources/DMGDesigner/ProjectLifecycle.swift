@@ -574,30 +574,89 @@ private struct FinderBackgroundExportView: View {
         configuration.backgroundAssetPath.flatMap(NSImage.init(contentsOfFile:))
     }
 
+    private var artworkBackToFront: [CanvasItem] {
+        let artwork = configuration.items.filter(\.kind.isArtwork)
+        let lookup = Dictionary(uniqueKeysWithValues: artwork.map { ($0.id, $0) })
+        if let layerTree = configuration.layerTree {
+            return layerTree.leavesBackToFront.compactMap { leaf in
+                guard case .layer(let id) = leaf,
+                      let item = lookup[id],
+                      layerTree.isEffectivelyVisible(id, isLayerVisible: { lookup[$0]?.isVisible ?? true }) else {
+                    return nil
+                }
+                return item
+            }
+        }
+        return artwork.enumerated()
+            .sorted { lhs, rhs in
+                lhs.element.zIndex == rhs.element.zIndex
+                    ? lhs.offset < rhs.offset
+                    : lhs.element.zIndex < rhs.element.zIndex
+            }
+            .map(\.element)
+    }
+
+    private var generatedPaintRenderer: GeneratedPaintRenderer {
+        let style = configuration.style
+        let accent = configuration.accentHex
+        let volumeName = configuration.volumeName
+        let showInstruction = configuration.showInstruction
+        return GeneratedPaintRenderer { paint, size in
+            guard paint.generator == .finderTemplate else { return nil }
+            return AnyView(
+                FinderBackgroundView(
+                    style: paint.templateStyle ?? style,
+                    accentHex: paint.templateAccentHex ?? accent,
+                    volumeName: volumeName,
+                    canvasWidth: size.width,
+                    canvasHeight: size.height,
+                    showGrain: false,
+                    showInstruction: showInstruction,
+                    customImage: nil,
+                    imageScaleMode: .fill,
+                    source: .template,
+                    colorHex: "FFFFFF",
+                    gradientID: ArtboardGradient.defaultID,
+                    webURL: ""
+                )
+            )
+        }
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.white
 
             if configuration.backgroundVisible ?? true {
-                FinderBackgroundView(
-                    style: configuration.style,
-                    accentHex: configuration.accentHex,
-                    volumeName: configuration.volumeName,
-                    canvasWidth: configuration.canvasWidth,
-                    canvasHeight: configuration.canvasHeight,
-                    showGrain: configuration.showGrain,
-                    showInstruction: configuration.showInstruction,
-                    customImage: backgroundImage,
-                    imageScaleMode: configuration.backgroundScaleMode,
-                    source: configuration.artboardSource,
-                    colorHex: configuration.artboardColorHex,
-                    gradientID: configuration.artboardGradientID ?? ArtboardGradient.defaultID,
-                    webURL: configuration.webBackgroundURL
-                )
-                .opacity(min(1, max(0, configuration.backgroundOpacity ?? 1)))
+                if let fills = configuration.finderBackgroundFills {
+                    FillStackView(stack: fills)
+                        .environment(\.paintRenderQuality, .final)
+                        .environment(\.generatedPaintRenderer, generatedPaintRenderer.withFallback(.builtIn))
+                        .frame(width: configuration.canvasWidth, height: configuration.canvasHeight)
+                        .opacity(min(1, max(0, configuration.backgroundOpacity ?? 1)))
+                } else {
+                    FinderBackgroundView(
+                        style: configuration.style,
+                        accentHex: configuration.accentHex,
+                        volumeName: configuration.volumeName,
+                        canvasWidth: configuration.canvasWidth,
+                        canvasHeight: configuration.canvasHeight,
+                        showGrain: configuration.showGrain,
+                        showInstruction: configuration.showInstruction,
+                        customImage: backgroundImage,
+                        imageScaleMode: configuration.backgroundScaleMode,
+                        source: configuration.artboardSource,
+                        colorHex: configuration.artboardColorHex,
+                        gradientID: configuration.artboardGradientID ?? ArtboardGradient.defaultID,
+                        webURL: configuration.webBackgroundURL
+                    )
+                    .opacity(min(1, max(0, configuration.backgroundOpacity ?? 1)))
+                }
             }
 
-            if configuration.arrowVisible ?? true, configuration.arrowStyle != .none {
+            if !configuration.items.contains(where: { $0.templateRole == .installArrow }),
+               configuration.arrowVisible ?? true,
+               configuration.arrowStyle != .none {
                 InstallArrowView(
                     style: configuration.arrowStyle,
                     color: Color(hex: configuration.arrowColorHex),
@@ -610,7 +669,7 @@ private struct FinderBackgroundExportView: View {
                     .blendMode((configuration.arrowBlendMode ?? .normal).swiftUIValue)
             }
 
-            ForEach(configuration.items.filter { $0.kind.isArtwork && $0.isVisible }) { item in
+            ForEach(artworkBackToFront) { item in
                 let itemWidth = max(item.width, 24) + 12
                 let itemHeight = max(item.height, 24) + 12
                 InstallerItemView(
@@ -625,7 +684,6 @@ private struct FinderBackgroundExportView: View {
                 .frame(width: itemWidth, height: itemHeight)
                 .position(x: item.x, y: item.y)
                 .blendMode(item.blendMode.swiftUIValue)
-                .zIndex(item.zIndex)
             }
         }
         .frame(width: configuration.canvasWidth, height: configuration.canvasHeight)
@@ -729,14 +787,52 @@ enum ProjectBridge {
         for index in configuration.items.indices {
             let item = configuration.items[index]
             if let path = item.customIconPath {
-                let relative = try embed(path, role: .itemIcon, stableID: item.id.uuidString, directory: "ItemIcons")
+                let isArtwork = item.kind.isArtwork
+                let relative = try embed(
+                    path,
+                    role: isArtwork ? .background : .itemIcon,
+                    stableID: item.id.uuidString,
+                    directory: isArtwork ? "Paints/LegacyArtwork" : "ItemIcons"
+                )
                 configuration.items[index].customIconPath = relative
-                itemIconReferences[item.id] = relative
+                if !isArtwork { itemIconReferences[item.id] = relative }
             }
             if let path = item.sourcePath, item.kind != .application, item.kind != .applicationsLink, item.kind != .symlink {
                 let relative = try embed(path, role: .content, stableID: item.id.uuidString, directory: "Content")
                 configuration.items[index].sourcePath = relative
                 itemContentReferences[item.id] = relative
+            }
+        }
+
+        func embedPaintStack(_ stack: inout PaintStack, role: ProjectManifest.Asset.Role, directory: String) throws {
+            try stack.rewriteAssetPaths { reference in
+                try embed(
+                    reference.path,
+                    role: role,
+                    stableID: reference.assetID.uuidString,
+                    directory: directory
+                )
+            }
+        }
+
+        if var fills = configuration.finderBackgroundFills {
+            try embedPaintStack(&fills, role: .background, directory: "Paints/FinderBackground")
+            configuration.finderBackgroundFills = fills
+        }
+        if includeEditorAssets, var fills = configuration.workspaceArtboardFills {
+            try embedPaintStack(&fills, role: .workspaceArtboard, directory: "Editor/Paints/Workspace")
+            configuration.workspaceArtboardFills = fills
+        } else if !includeEditorAssets {
+            configuration.workspaceArtboardFills = nil
+        }
+        for index in configuration.items.indices {
+            if var fills = configuration.items[index].fills {
+                try embedPaintStack(&fills, role: .background, directory: "Paints/Items")
+                configuration.items[index].fills = fills
+            }
+            if var stroke = configuration.items[index].stroke {
+                try embedPaintStack(&stroke.paints, role: .background, directory: "Paints/Strokes")
+                configuration.items[index].stroke = stroke
             }
         }
 
@@ -756,7 +852,13 @@ enum ProjectBridge {
         let design = try JSONDecoder().decode(JSONValue.self, from: designData)
         let sourceAppPath = sourceConfiguration.sourceAppPath
         let bundleName = sourceAppPath.map { URL(fileURLWithPath: $0).lastPathComponent }
-        let finderItems: [ProjectManifest.Item] = sourceConfiguration.items.filter(\.isVisible).compactMap { item in
+        let itemLookup = Dictionary(uniqueKeysWithValues: sourceConfiguration.items.map { ($0.id, $0) })
+        let visibleFinderItems = sourceConfiguration.items.filter { item in
+            guard item.isVisible else { return false }
+            guard let tree = sourceConfiguration.layerTree else { return true }
+            return tree.isEffectivelyVisible(item.id, isLayerVisible: { itemLookup[$0]?.isVisible ?? true })
+        }
+        let finderItems: [ProjectManifest.Item] = visibleFinderItems.compactMap { item in
             let source: ProjectManifest.Item.Source
             let kind: ProjectManifest.Item.Kind
             let name: String
@@ -780,7 +882,7 @@ enum ProjectBridge {
             case .symlink:
                 guard let destination = item.sourcePath else { return nil }
                 kind = .symlink; source = .symbolicLink(destination: destination); name = item.label
-            case .image, .text, .symbol, .shape: return nil
+            case .image, .text, .symbol, .shape, .path: return nil
             }
             let icon: ProjectManifest.IconRule
             if let relative = itemIconReferences[item.id] { icon = .asset(path: relative) }
@@ -829,6 +931,21 @@ enum ProjectBridge {
         if let path = configuration.backgroundAssetPath { configuration.backgroundAssetPath = try absolute(path, in: packageURL) }
         if let path = configuration.workspaceArtboardAssetPath { configuration.workspaceArtboardAssetPath = try absolute(path, in: packageURL) }
         if let path = configuration.customVolumeIconPath { configuration.customVolumeIconPath = try absolute(path, in: packageURL) }
+
+        func restorePaintStack(_ stack: inout PaintStack) throws {
+            try stack.rewriteAssetPaths { reference in
+                try absolute(reference.path, in: packageURL)
+            }
+        }
+        if var fills = configuration.finderBackgroundFills {
+            try restorePaintStack(&fills)
+            configuration.finderBackgroundFills = fills
+        }
+        if var fills = configuration.workspaceArtboardFills {
+            try restorePaintStack(&fills)
+            configuration.workspaceArtboardFills = fills
+        }
+
         for index in configuration.items.indices {
             if let path = configuration.items[index].customIconPath {
                 configuration.items[index].customIconPath = try absolute(path, in: packageURL)
@@ -837,6 +954,14 @@ enum ProjectBridge {
                configuration.items[index].kind != .application,
                configuration.items[index].kind != .symlink {
                 configuration.items[index].sourcePath = try absolute(path, in: packageURL)
+            }
+            if var fills = configuration.items[index].fills {
+                try restorePaintStack(&fills)
+                configuration.items[index].fills = fills
+            }
+            if var stroke = configuration.items[index].stroke {
+                try restorePaintStack(&stroke.paints)
+                configuration.items[index].stroke = stroke
             }
         }
         return configuration

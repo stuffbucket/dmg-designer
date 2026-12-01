@@ -92,7 +92,8 @@ final class DesignModelTests: XCTestCase {
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertNil(object["windowChromePreset"])
         let decoded = try JSONDecoder().decode(DesignConfiguration.self, from: data)
-        XCTAssertEqual(decoded.schemaVersion, 5)
+        XCTAssertEqual(decoded.schemaVersion, DesignSchema.currentVersion)
+        XCTAssertEqual(decoded.schemaVersion, 6)
         XCTAssertEqual(decoded.projectName, "Nightly Installer")
         XCTAssertEqual(decoded.volumeName, document.volumeName)
         XCTAssertEqual(decoded.items, document.items)
@@ -262,6 +263,260 @@ final class DesignModelTests: XCTestCase {
         let iconURL = root.appendingPathComponent("icon.png")
         try Data("icon".utf8).write(to: iconURL)
         document.items[applicationIndex].customIconPath = iconURL.path
-        XCTAssertEqual(document.diskImageStatus, .ready)
+        // A custom application icon satisfies the icon prerequisite but the builder still cannot apply
+        // per-item Finder icons, so it remains the only blocking issue.
+        XCTAssertTrue(document.hasReadableApplicationIcon)
+        XCTAssertEqual(
+            document.exportPrerequisiteIssues,
+            ["Remove custom Finder item icons; the current builder cannot apply them safely."]
+        )
+        document.items[applicationIndex].customIconPath = nil
+        document.items[applicationIndex].sourcePath = nil
+        XCTAssertEqual(document.diskImageStatus, .needsApplication)
+    }
+
+    // MARK: Schema 6 layer model
+
+    private func legacyObject(from document: DesignDocument, schemaVersion: Int = 5) throws -> [String: Any] {
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(document.configuration)) as? [String: Any]
+        )
+        object["schemaVersion"] = schemaVersion
+        ["layerTree", "finderBackgroundFills", "workspaceArtboardFills"].forEach { object.removeValue(forKey: $0) }
+        let arrowID = LegacyDesignMigration.installArrowLayerID.uuidString
+        var items = try XCTUnwrap(object["items"] as? [[String: Any]])
+        items.removeAll { ($0["id"] as? String) == arrowID }
+        for index in items.indices {
+            ["geometry", "fills", "stroke", "templateRole"].forEach { items[index].removeValue(forKey: $0) }
+        }
+        object["items"] = items
+        return object
+    }
+
+    func testNewDocumentMaterializesInstallArrowAsPathItem() throws {
+        let document = DesignDocument(template: TemplateCatalog.templates[0])
+        let arrow = try XCTUnwrap(document.items.first(where: { $0.id == LegacyDesignMigration.installArrowLayerID }))
+        XCTAssertEqual(arrow.kind, .path)
+        XCTAssertTrue(arrow.kind.isArtwork)
+        XCTAssertEqual(arrow.templateRole, .installArrow)
+        XCTAssertEqual(arrow.label, LegacyDesignMigration.installArrowLabel)
+        XCTAssertEqual(arrow.x, document.arrowX)
+        XCTAssertEqual(arrow.y, document.arrowY)
+        XCTAssertEqual(arrow.width, document.arrowCanvasWidth)
+        XCTAssertEqual(arrow.height, document.arrowCanvasHeight)
+        XCTAssertEqual(try XCTUnwrap(arrow.stroke).paints.paints.first?.id, LegacyDesignMigration.installArrowStrokePaintID)
+        XCTAssertEqual(arrow.geometry?.isClosed, false)
+        XCTAssertNil(arrow.fills)
+
+        XCTAssertEqual(document.items.filter { $0.id == arrow.id }.count, 1)
+        XCTAssertTrue(document.layerTree.isValid(roles: document.layerRoles))
+        XCTAssertTrue(document.layerTree.contains(arrow.id))
+        XCTAssertEqual(document.layerTree.leavesBackToFront.first, .finderBackground)
+        XCTAssertFalse(document.finderBackgroundFills.isEmpty)
+        XCTAssertFalse(document.workspaceArtboardFills.isEmpty)
+        XCTAssertEqual(document.selectedItemIDs, document.selectedLayerIDs)
+    }
+
+    func testNewDocumentLayerModelIsDeterministicForTemplateItems() throws {
+        let template = TemplateCatalog.templates[1]
+        let first = DesignDocument(template: template)
+        let second = DesignDocument(template: template)
+        XCTAssertEqual(first.items, second.items)
+        XCTAssertEqual(first.layerTree, second.layerTree)
+        XCTAssertEqual(first.finderBackgroundFills, second.finderBackgroundFills)
+        XCTAssertEqual(first.workspaceArtboardFills, second.workspaceArtboardFills)
+
+        let panel = try XCTUnwrap(first.items.first(where: { $0.kind == .shape }))
+        XCTAssertEqual(panel.fills, PaintStack([.solid(hex: panel.labelBackdropHex, id: PaintIdentity.derivedID(from: panel.id, component: "fill.0"))]))
+        let instruction = try XCTUnwrap(first.items.first(where: { $0.isInstallInstruction }))
+        XCTAssertEqual(instruction.templateRole, .installInstruction)
+        XCTAssertNotNil(instruction.fills)
+        for item in first.items where !item.kind.isArtwork {
+            XCTAssertNil(item.fills)
+        }
+        // Legacy zIndex order: instruction (10) in front of the arrow (0) in front of the panel (-10).
+        let order = first.layerTree.layerIDsFrontToBack
+        let positions = [instruction.id, LegacyDesignMigration.installArrowLayerID, panel.id].map { order.firstIndex(of: $0) }
+        XCTAssertEqual(positions.compactMap { $0 }, positions.compactMap { $0 }.sorted())
+        XCTAssertEqual(positions.compactMap { $0 }.count, 3)
+    }
+
+    func testSchema6ConfigurationRoundTripsLayerModel() throws {
+        let document = DesignDocument(template: TemplateCatalog.templates[1])
+        document.finderBackgroundSource = .color
+        document.finderBackgroundColorHex = "123456"
+        document.finderBackgroundFills = PaintStack([.solid(hex: "123456"), .solid(hex: "ABCDEF", opacity: 0.5)])
+        document.workspaceArtboardFills = .solid(hex: "222222")
+        var shape = try XCTUnwrap(document.items.first(where: { $0.kind == .shape }))
+        shape.geometry = .ellipse
+        shape.stroke = StrokeSettings.solid(hex: "FF0000", weight: 3, alignment: .outside)
+        let shapeIndex = try XCTUnwrap(document.items.firstIndex(where: { $0.id == shape.id }))
+        document.items[shapeIndex] = shape
+        let arrowID = LegacyDesignMigration.installArrowLayerID
+        let groupID = UUID()
+        try document.layerTree.group([arrowID, shape.id], groupID: groupID, name: "Decor", roles: document.layerRoles)
+        document.selectedLayerIDs = [groupID, shape.id]
+
+        let data = try JSONEncoder().encode(document.configuration)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["schemaVersion"] as? Int, DesignSchema.currentVersion)
+        XCTAssertNotNil(object["layerTree"])
+        XCTAssertNotNil(object["finderBackgroundFills"])
+        XCTAssertNotNil(object["workspaceArtboardFills"])
+
+        let decoded = try JSONDecoder().decode(DesignConfiguration.self, from: data)
+        XCTAssertEqual(decoded, document.configuration)
+        let restored = DesignDocument(template: TemplateCatalog.templates[0])
+        XCTAssertNil(restored.restore(decoded))
+
+        XCTAssertEqual(restored.items, document.items)
+        XCTAssertEqual(restored.layerTree, document.layerTree)
+        XCTAssertEqual(restored.finderBackgroundFills, document.finderBackgroundFills)
+        XCTAssertEqual(restored.workspaceArtboardFills, document.workspaceArtboardFills)
+        XCTAssertEqual(restored.layerTree.node(withID: groupID)?.group?.children.map(\.id), [arrowID, shape.id])
+        XCTAssertEqual(restored.items.filter { $0.id == arrowID }.count, 1)
+        XCTAssertEqual(restored.configuration, document.configuration)
+        XCTAssertFalse(restored.isEdited)
+    }
+
+    func testSchema5ConfigurationMigratesArrowTreeAndPaintsDeterministically() throws {
+        let source = DesignDocument(template: TemplateCatalog.templates[1])
+        source.arrowStyle = .elbow
+        source.arrowColorHex = "336699"
+        source.arrowWidth = 4
+        source.arrowOpacity = 0.6
+        source.arrowBlendMode = .multiply
+        source.arrowX = 300
+        source.arrowY = 190
+        source.arrowCanvasWidth = 150
+        source.arrowCanvasHeight = 40
+        source.showGrain = true
+        source.finderBackgroundSource = .gradient
+        source.finderBackgroundGradientID = "ocean"
+        source.workspaceArtboardSource = .web
+        source.workspaceArtboardWebURL = "https://example.com/workspace"
+        var object = try legacyObject(from: source)
+        object["layerTree"] = nil
+
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let legacy = try JSONDecoder().decode(DesignConfiguration.self, from: data)
+        XCTAssertEqual(legacy.schemaVersion, 5)
+        XCTAssertNil(legacy.layerTree)
+        XCTAssertNil(legacy.finderBackgroundFills)
+        XCTAssertTrue(legacy.items.allSatisfy { $0.geometry == nil && $0.fills == nil && $0.stroke == nil && $0.templateRole == nil })
+
+        let first = DesignDocument(template: TemplateCatalog.templates[0])
+        let second = DesignDocument(template: TemplateCatalog.templates[2])
+        XCTAssertNil(first.restore(legacy))
+        XCTAssertNil(second.restore(legacy))
+
+        let arrow = try XCTUnwrap(first.items.first(where: { $0.id == LegacyDesignMigration.installArrowLayerID }))
+        let expected = LegacyDesignMigration.migrateArrow(from: legacy)
+        XCTAssertEqual(arrow.kind, .path)
+        XCTAssertEqual(arrow.geometry, expected.geometry)
+        XCTAssertEqual(arrow.stroke, expected.stroke)
+        XCTAssertEqual(arrow.opacity, 0.6)
+        XCTAssertEqual(arrow.blendMode, .multiply)
+        XCTAssertEqual(arrow.x, 300)
+        XCTAssertEqual(arrow.width, 150)
+        XCTAssertEqual(arrow.templateRole, .installArrow)
+
+        XCTAssertTrue(first.layerTree.isValid(roles: first.layerRoles))
+        XCTAssertEqual(first.layerTree, LegacyDesignMigration.layerTree(items: first.items))
+        XCTAssertEqual(
+            first.finderBackgroundFills.paints.map(\.content),
+            [.generated(.gradientPreset(id: "ocean")), .generated(.grain())]
+        )
+        XCTAssertEqual(first.finderBackgroundFills.paints.last?.opacity, 0.15)
+        XCTAssertEqual(first.workspaceArtboardFills.paints.map(\.content), [.generated(.webPage(url: "https://example.com/workspace"))])
+        XCTAssertNotNil(first.items.first(where: { $0.kind == .shape })?.fills)
+
+        XCTAssertEqual(first.items, second.items)
+        XCTAssertEqual(first.layerTree, second.layerTree)
+        XCTAssertEqual(first.finderBackgroundFills, second.finderBackgroundFills)
+        XCTAssertEqual(first.workspaceArtboardFills, second.workspaceArtboardFills)
+
+        // Saving migrated output as schema 6 and loading again changes nothing.
+        let migrated = first.configuration
+        XCTAssertEqual(migrated.schemaVersion, DesignSchema.currentVersion)
+        let third = DesignDocument(template: TemplateCatalog.templates[3])
+        XCTAssertNil(third.restore(migrated))
+        XCTAssertEqual(third.configuration, migrated)
+    }
+
+    func testMigrationOrdersLegacyArtworkByZIndex() throws {
+        let source = DesignDocument(template: TemplateCatalog.templates[1])
+        var object = try legacyObject(from: source)
+        var items = try XCTUnwrap(object["items"] as? [[String: Any]])
+        let panelIndex = try XCTUnwrap(items.firstIndex(where: { ($0["kind"] as? String) == "shape" }))
+        items[panelIndex]["zIndex"] = 50
+        object["items"] = items
+        let legacy = try JSONDecoder().decode(DesignConfiguration.self, from: JSONSerialization.data(withJSONObject: object))
+        let restored = DesignDocument(template: TemplateCatalog.templates[0])
+        restored.restore(legacy)
+
+        let panel = try XCTUnwrap(restored.items.first(where: { $0.kind == .shape }))
+        let order = restored.layerTree.layerIDsFrontToBack
+        XCTAssertLessThan(try XCTUnwrap(order.firstIndex(of: panel.id)), try XCTUnwrap(order.firstIndex(of: LegacyDesignMigration.installArrowLayerID)))
+        // Finder items always stay in front of artwork.
+        let finderCount = restored.items.filter { !$0.kind.isArtwork }.count
+        XCTAssertTrue(Set(order.prefix(finderCount)) == Set(restored.items.filter { !$0.kind.isArtwork }.map(\.id)))
+    }
+
+    func testRestoreRejectsNewerSchemaWithoutMutatingDocument() throws {
+        var newer = DesignDocument(template: TemplateCatalog.templates[1]).configuration
+        newer.schemaVersion = DesignSchema.currentVersion + 1
+        let document = DesignDocument(template: TemplateCatalog.templates[0])
+        let before = document.configuration
+
+        XCTAssertEqual(
+            document.restore(newer),
+            .newerSchema(found: DesignSchema.currentVersion + 1, supported: DesignSchema.currentVersion)
+        )
+        XCTAssertEqual(document.configuration, before)
+        XCTAssertThrowsError(try document.restoreOrThrow(newer))
+        newer.schemaVersion = 0
+        XCTAssertEqual(document.restore(newer), .invalidSchema(0))
+    }
+
+    func testCanvasItemDecodesLegacyJSONWithoutSchema6Fields() throws {
+        let json = Data(#"{"id":"\#(UUID().uuidString)","kind":"shape","label":"Panel","x":1,"y":2}"#.utf8)
+        let item = try JSONDecoder().decode(CanvasItem.self, from: json)
+        XCTAssertNil(item.geometry)
+        XCTAssertNil(item.fills)
+        XCTAssertNil(item.stroke)
+        XCTAssertNil(item.templateRole)
+
+        let plain = CanvasItem(kind: .text, label: "Plain", x: 0, y: 0)
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(plain)) as? [String: Any])
+        XCTAssertNil(encoded["geometry"])
+        XCTAssertNil(encoded["fills"])
+    }
+
+    func testImageArtworkPathDoesNotBlockExportAsFinderIconOverride() throws {
+        let document = DesignDocument(template: TemplateCatalog.templates[0])
+        let override = "Remove custom Finder item icons; the current builder cannot apply them safely."
+        XCTAssertFalse(document.exportPrerequisiteIssues.contains(override))
+
+        document.items.append(CanvasItem(kind: .image, label: "Logo", x: 0, y: 0, customIconPath: "/tmp/logo.png"))
+        XCTAssertFalse(document.exportPrerequisiteIssues.contains(override))
+
+        let folderIndex = try XCTUnwrap(document.items.firstIndex(where: { $0.kind == .applicationsLink }))
+        document.items[folderIndex].customIconPath = "/tmp/custom.icns"
+        XCTAssertTrue(document.exportPrerequisiteIssues.contains(override))
+    }
+
+    func testSelectedLayerIDsUnifySelectionShim() throws {
+        let document = DesignDocument(template: TemplateCatalog.templates[0])
+        let app = try XCTUnwrap(document.items.first(where: { $0.kind == .application })).id
+        let group = UUID()
+        document.selectedLayerIDs = [app, group]
+        XCTAssertEqual(document.selectedItemIDs, [app])
+        XCTAssertEqual(document.selectedItemID, app)
+
+        document.selectedItemIDs = [LegacyDesignMigration.installArrowLayerID]
+        XCTAssertEqual(document.selectedLayerIDs, [LegacyDesignMigration.installArrowLayerID])
+        document.selectedItemID = nil
+        XCTAssertTrue(document.selectedLayerIDs.isEmpty)
     }
 }

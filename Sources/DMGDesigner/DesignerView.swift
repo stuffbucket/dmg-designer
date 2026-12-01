@@ -83,14 +83,16 @@ struct DesignerView: View {
     @State private var sidebarPanel: SidebarPanel = .layers
     @State private var applicationMetadata: ApplicationMetadata?
     @State private var resizeOrigin: ResizeOrigin?
-    @State private var backgroundGroupExpanded = true
-    @State private var installerGroupExpanded = true
+    @State private var collapsedLayerGroupIDs: Set<UUID> = []
     @State private var resizeHandleItemID: UUID?
-    @State private var hoveredSidebarItemID: UUID?
-    @State private var hoveredSidebarArtwork: ArtworkSelection?
     @State private var arrowResizeArmed = false
     @State private var sizeStatusHovered = false
     @State private var exportAfterBuildSheetDismisses = false
+    @State private var activeCanvasTool: CanvasEditorTool = .select
+    @AppStorage("canvasTool.content") private var contentToolOption: ContentToolOption = .application
+    @AppStorage("canvasTool.artwork") private var artworkToolOption: ArtworkToolOption = .image
+    @AppStorage("canvasTool.shape") private var shapeToolOption: ShapeToolOption = .rectangle
+    @AppStorage("canvasTool.path") private var pathToolOption: PathToolOption = .arrow
 
     private static let layerPasteboardType = NSPasteboard.PasteboardType("com.stuffbucket.dmg-studio.canvas-items")
 
@@ -141,6 +143,10 @@ struct DesignerView: View {
             restoreArtwork()
             refreshApplicationMetadata()
             prepareWorkspaceWebURL()
+            repairLayerTreeIfNeeded()
+        }
+        .onChange(of: document.items.map(\.id)) { _, _ in
+            repairLayerTreeIfNeeded()
         }
         .onChange(of: document.sourceAppPath) { _, _ in
             refreshApplicationMetadata()
@@ -277,60 +283,136 @@ struct DesignerView: View {
         }
     }
 
-    /// Keep row taps owned by List; a row gesture competes with the native outline selection recognizer.
-    private var sidebarItemSelection: Binding<Set<UUID>> {
-        Binding(
-            get: { document.selectedItemIDs },
-            set: { selection in
-                document.selectedItemIDs = selection
-                resizeHandleItemID = nil
-                arrowResizeArmed = false
+    /// The tree the outline shows. Items added or removed outside tree-aware code are folded in until
+    /// `repairLayerTreeIfNeeded` persists the same normalization.
+    private var displayedLayerTree: LayerTree {
+        let tree = document.layerTree
+        if tree.isValid(roles: document.layerRoles) { return tree }
+        return tree.normalized(layers: document.items.map { ($0.id, LegacyDesignMigration.layerRole(for: $0.kind)) })
+    }
 
-                let extending = NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.shift)
-                if !selection.isEmpty && !(selectedArtwork == .arrow && extending) {
-                    selectedArtwork = nil
-                }
-            }
-        )
+    private func repairLayerTreeIfNeeded() {
+        guard !document.layerTree.isValid(roles: document.layerRoles) else { return }
+        document.normalizeLayerTree()
+    }
+
+    /// Outline selection: layers, groups, and the Finder Background. The Finder Background is
+    /// mirrored into `selectedArtwork` because that is what drives its inspector.
+    private var layerOutlineSelection: Set<UUID> {
+        var ids = document.selectedLayerIDs
+        if selectedArtwork == .finderBackground {
+            ids = [LayerTree.finderBackgroundID]
+        } else {
+            ids.remove(LayerTree.finderBackgroundID)
+        }
+        return ids
+    }
+
+    private func setLayerOutlineSelection(_ ids: Set<UUID>) {
+        resizeHandleItemID = nil
+        arrowResizeArmed = false
+        document.selectedLayerIDs = ids
+        selectedArtwork = ids == [LayerTree.finderBackgroundID] ? .finderBackground : nil
     }
 
     private var contentsSidebar: some View {
-        VStack(spacing: 0) {
-            List(selection: sidebarItemSelection) {
-                Section("Layers") {
-                    DisclosureGroup(isExpanded: $backgroundGroupExpanded) {
-                        sidebarArtworkRow(
-                            title: "Finder Background · \(finderBackgroundLayerName)",
-                            systemImage: "photo.on.rectangle.angled",
-                            isVisible: $document.finderBackgroundVisible,
-                            selection: .finderBackground
-                        )
-                        sidebarArtworkRow(
-                            title: "Install Arrow",
-                            systemImage: arrowSystemImage,
-                            isVisible: $document.arrowVisible,
-                            selection: .arrow
-                        )
-                        ForEach(document.items.filter { $0.kind.isArtwork }) { item in
-                            sidebarItemRow(item)
-                        }
-                    } label: {
-                        Label("Finder Background & Artwork", systemImage: "square.3.layers.3d")
-                            .fontWeight(.medium)
-                    }
+        let tree = displayedLayerTree
+        return LayerOutlineView(
+            tree: tree,
+            roles: document.layerRoles,
+            rows: layerRowContents(for: tree),
+            selection: layerOutlineSelection,
+            collapsedGroupIDs: $collapsedLayerGroupIDs,
+            onSelectionChange: setLayerOutlineSelection,
+            onToggleVisibility: toggleLayerVisibility,
+            onMove: moveLayers,
+            contextMenu: layerContextMenu
+        )
+    }
 
-                    DisclosureGroup(isExpanded: $installerGroupExpanded) {
-                        ForEach(document.items.filter { !$0.kind.isArtwork }) { item in
-                            sidebarItemRow(item)
-                        }
-                    } label: {
-                        Label("Installer Contents", systemImage: "shippingbox")
-                            .fontWeight(.medium)
-                    }
+    private func layerRowContents(for tree: LayerTree) -> [UUID: LayerRowContent] {
+        let itemsByID = Dictionary(document.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var rows: [UUID: LayerRowContent] = [:]
+
+        func visit(_ nodes: [LayerTreeNode], ancestorsVisible: Bool) {
+            for node in nodes {
+                switch node {
+                case .layer(let id):
+                    guard let item = itemsByID[id] else { continue }
+                    rows[id] = layerRowContent(for: item, dimmed: !ancestorsVisible)
+                case .group(let group):
+                    rows[group.id] = LayerRowContent(
+                        title: group.name,
+                        symbolName: group.isPinned ? "shippingbox" : "folder",
+                        isVisible: group.isVisible,
+                        isDimmed: !ancestorsVisible
+                    )
+                    visit(group.children, ancestorsVisible: ancestorsVisible && group.isVisible)
+                case .finderBackground:
+                    rows[node.id] = LayerRowContent(
+                        title: "Finder Background \u{00B7} \(finderBackgroundLayerName)",
+                        symbolName: "photo.on.rectangle.angled",
+                        isVisible: document.finderBackgroundVisible,
+                        isDimmed: !ancestorsVisible
+                    )
                 }
             }
-            .listStyle(.sidebar)
         }
+        visit(tree.roots, ancestorsVisible: true)
+        return rows
+    }
+
+    private func layerRowContent(for item: CanvasItem, dimmed: Bool) -> LayerRowContent {
+        var content = LayerRowContent(
+            title: sidebarItemTitle(for: item),
+            symbolName: item.systemImage,
+            symbolTint: item.kind == .applicationsLink ? .systemBlue : nil,
+            isVisible: item.isVisible,
+            isDimmed: dimmed
+        )
+        if item.kind == .application && document.sourceAppPath == nil {
+            content.symbolName = "app.dashed"
+        } else if let image = resolvedIcons[item.id] {
+            content.image = image
+        }
+        return content
+    }
+
+    private func toggleLayerVisibility(_ id: UUID) {
+        if id == LayerTree.finderBackgroundID {
+            document.finderBackgroundVisible.toggle()
+        } else if let index = document.items.firstIndex(where: { $0.id == id }) {
+            document.items[index].isVisible.toggle()
+        } else {
+            try? document.layerTree.updateGroup(id) { $0.isVisible.toggle() }
+        }
+    }
+
+    /// Applies a resolved drop as one undoable structural change.
+    private func moveLayers(_ ids: [UUID], to point: InsertionPoint) {
+        var tree = document.layerTree
+        do {
+            try tree.move(ids, to: point, roles: document.layerRoles)
+        } catch {
+            NSSound.beep()
+            return
+        }
+        guard tree != document.layerTree else { return }
+        let snapshot = document.configuration
+        document.layerTree = tree
+        registerUndo(snapshot, actionName: ids.count == 1 ? "Move Layer" : "Move Layers")
+    }
+
+    private func layerContextMenu(for id: UUID) -> [LayerMenuEntry] {
+        guard let item = document.items.first(where: { $0.id == id }) else { return [] }
+        return [
+            LayerMenuEntry(title: "Cut", isEnabled: item.kind != .application) { cut(item) },
+            LayerMenuEntry(title: "Copy") { copy(item) },
+            LayerMenuEntry(title: "Paste", isEnabled: canPasteItems) { pasteItems() },
+            LayerMenuEntry(title: ""),
+            LayerMenuEntry(title: "Duplicate", isEnabled: item.kind != .application) { duplicateContextItems(item) },
+            LayerMenuEntry(title: "Delete", isEnabled: item.kind != .application) { deleteContextItems(item) }
+        ]
     }
 
     /// What the background layer shows, for its row in the layers list.
@@ -623,116 +705,11 @@ struct DesignerView: View {
         return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
-    private func sidebarArtworkRow(
-        title: String,
-        systemImage: String,
-        isVisible: Binding<Bool>,
-        selection: ArtworkSelection
-    ) -> some View {
-        HStack(spacing: 7) {
-            Button {
-                resizeHandleItemID = nil
-                arrowResizeArmed = false
-                let extending = NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.shift)
-                selectedArtwork = selection
-                if selection == .finderBackground || !extending {
-                    document.selectedItemIDs.removeAll()
-                }
-            } label: {
-                Label(title, systemImage: systemImage)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            visibilityButton(isVisible, title: title)
-        }
-        .listRowBackground(
-            selectedArtwork == selection
-                ? Color.accentColor.opacity(0.16)
-                : (hoveredSidebarArtwork == selection ? Color.accentColor.opacity(0.10) : Color.clear)
-        )
-        .onHover { hovering in
-            hoveredSidebarArtwork = hovering ? selection : (hoveredSidebarArtwork == selection ? nil : hoveredSidebarArtwork)
-        }
-    }
-
-    private func sidebarItemRow(_ item: CanvasItem) -> some View {
-        let title = sidebarItemTitle(for: item)
-        return HStack(spacing: 7) {
-            layerThumbnail(for: item)
-                .frame(width: 22, height: 22)
-            Text(title)
-                .lineLimit(1)
-                .foregroundStyle(item.isVisible ? .primary : .secondary)
-            Spacer(minLength: 4)
-            visibilityButton(itemBinding(for: item.id).isVisible, title: title)
-        }
-        .contentShape(Rectangle())
-        .tag(item.id)
-        .listRowBackground(
-            hoveredSidebarItemID == item.id && !document.selectedItemIDs.contains(item.id)
-                ? Color.accentColor.opacity(0.10)
-                : Color.clear
-        )
-        .onHover { hovering in
-            hoveredSidebarItemID = hovering ? item.id : (hoveredSidebarItemID == item.id ? nil : hoveredSidebarItemID)
-        }
-        .contextMenu {
-            Button("Cut") { cut(item) }
-                .disabled(item.kind == .application)
-            Button("Copy") { copy(item) }
-            Button("Paste") { pasteItems() }
-                .disabled(!canPasteItems)
-            Divider()
-            Button("Duplicate") { duplicateContextItems(item) }
-                .disabled(item.kind == .application)
-            Button("Delete", role: .destructive) { deleteContextItems(item) }
-                .disabled(item.kind == .application)
-        }
-    }
-
     private func sidebarItemTitle(for item: CanvasItem) -> String {
         guard item.kind == .application else { return item.label }
         return document.sourceAppPath == nil
             ? "Choose App"
             : (applicationMetadata?.displayName ?? selectedApplicationName)
-    }
-
-    @ViewBuilder
-    private func layerThumbnail(for item: CanvasItem) -> some View {
-        if item.kind == .application && document.sourceAppPath == nil {
-            Image(systemName: "app.dashed")
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(.secondary)
-        } else if let image = resolvedIcons[item.id] {
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-        } else {
-            Image(systemName: item.systemImage)
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(item.kind == .applicationsLink ? Color.blue : Color.secondary)
-                .padding(2)
-        }
-    }
-
-    private func visibilityButton(_ isVisible: Binding<Bool>, title: String) -> some View {
-        Button {
-            isVisible.wrappedValue.toggle()
-        } label: {
-            Image(systemName: isVisible.wrappedValue ? "eye" : "eye.slash")
-                .foregroundStyle(isVisible.wrappedValue ? Color.secondary : Color.secondary.opacity(0.45))
-                .frame(width: 18, height: 18)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .help(isVisible.wrappedValue ? "Hide \(title)" : "Show \(title)")
-        .accessibilityLabel(isVisible.wrappedValue ? "Hide \(title)" : "Show \(title)")
     }
 
     private var addItemMenu: some View {
@@ -760,41 +737,47 @@ struct DesignerView: View {
 
     private var canvasToolPalette: some View {
         HStack(spacing: 4) {
-            Button { clearSelection() } label: { Image(systemName: "cursorarrow") }
-                .buttonStyle(CanvasToolbarButtonStyle(isSelected: document.selectedItemIDs.isEmpty && selectedArtwork == nil))
+            Button {
+                activeCanvasTool = .select
+                clearSelection()
+            } label: { Image(systemName: "cursorarrow") }
+                .buttonStyle(CanvasToolbarButtonStyle(isSelected: activeCanvasTool == .select))
                 .help("Select and clear the current selection")
                 .accessibilityLabel("Select tool")
 
             canvasToolbarSeparator
 
-            Menu {
-                Button("Application…", systemImage: "app") { buildSheetPresented = true }
-                Button("Applications Link", systemImage: "folder") { addItem(.applicationsLink) }
-                Button("File…", systemImage: "doc") { chooseContentItem(.file) }
-                Button("Folder…", systemImage: "folder") { chooseContentItem(.folder) }
-                Button("Symbolic Link…", systemImage: "arrow.trianglehead.branch") { chooseContentItem(.symlink) }
-            } label: { Image(systemName: "shippingbox") }
-            .buttonStyle(CanvasToolbarButtonStyle())
-            .help("Add disk image contents")
-            .accessibilityLabel("Add disk image contents menu")
+            CanvasSplitToolButton(
+                option: $contentToolOption,
+                isSelected: isContentToolActive,
+                mainAction: { activeCanvasTool = .content($0) },
+                optionAction: { activeCanvasTool = .content($0) },
+                help: "Finder content"
+            )
 
-            Menu {
-                Button("SVG or Image…", systemImage: "photo") { chooseArtworkImage() }
-                Button("Text", systemImage: "textformat") { addItem(.text) }
-                Button("SF Symbol", systemImage: "sparkles") { addItem(.symbol) }
-                Button("Shape", systemImage: "square.on.circle") { addItem(.shape) }
-            } label: { Image(systemName: "square.on.circle") }
-            .buttonStyle(CanvasToolbarButtonStyle())
-            .help("Add canvas artwork")
-            .accessibilityLabel("Add canvas artwork menu")
+            CanvasSplitToolButton(
+                option: $artworkToolOption,
+                isSelected: isArtworkToolActive,
+                mainAction: { activeCanvasTool = .artwork($0) },
+                optionAction: { activeCanvasTool = .artwork($0) },
+                help: "Artwork"
+            )
 
-            Button {
-                selectedArtwork = .arrow
-                document.selectedItemIDs.removeAll()
-            } label: { Image(systemName: arrowSystemImage) }
-            .buttonStyle(CanvasToolbarButtonStyle(isSelected: selectedArtwork == .arrow))
-            .help("Select the install arrow")
-            .accessibilityLabel("Install arrow")
+            CanvasSplitToolButton(
+                option: $shapeToolOption,
+                isSelected: isShapeToolActive,
+                mainAction: { activeCanvasTool = .shape($0) },
+                optionAction: { activeCanvasTool = .shape($0) },
+                help: "Shape"
+            )
+
+            CanvasSplitToolButton(
+                option: $pathToolOption,
+                isSelected: isPathToolActive,
+                mainAction: { activeCanvasTool = .path($0) },
+                optionAction: { activeCanvasTool = .path($0) },
+                help: "Path and stroke"
+            )
 
             canvasToolbarSeparator
 
@@ -835,6 +818,26 @@ struct DesignerView: View {
         .accessibilityLabel("Canvas tools")
     }
 
+    private var isContentToolActive: Bool {
+        if case .content = activeCanvasTool { return true }
+        return false
+    }
+
+    private var isArtworkToolActive: Bool {
+        if case .artwork = activeCanvasTool { return true }
+        return false
+    }
+
+    private var isShapeToolActive: Bool {
+        if case .shape = activeCanvasTool { return true }
+        return false
+    }
+
+    private var isPathToolActive: Bool {
+        if case .path = activeCanvasTool { return true }
+        return false
+    }
+
     private var canvasToolbarSeparator: some View {
         Rectangle()
             .fill(Color.primary)
@@ -858,71 +861,12 @@ struct DesignerView: View {
 
                 Toggle("Grid", isOn: $document.workspaceGridVisible)
 
-                LabeledContent("Quick fill") {
-                    ArtboardPill(
-                        source: $document.workspaceArtboardSource,
-                        colorHex: $document.workspaceArtboardColorHex,
-                        gradientID: $document.workspaceArtboardGradientID,
-                        imagePath: document.workspaceArtboardAssetPath,
-                        onSelectSaved: { path in
-                            applyWorkspaceArtboardImage(at: URL(fileURLWithPath: path))
-                        },
-                        onAddArtboard: addSavedWorkspaceArtboard
-                    )
-                }
-
-                Picker("Source", selection: $document.workspaceArtboardSource) {
-                    ForEach(WorkspaceArtboardSource.allCases) { source in
-                        Text(source.displayName).tag(source)
-                    }
-                }
-
-                switch document.workspaceArtboardSource {
-                case .color:
-                    StudioColorPicker("Color", hex: $document.workspaceArtboardColorHex)
-                case .gradient:
-                    Picker("Gradient", selection: $document.workspaceArtboardGradientID) {
-                        ForEach(ArtboardGradient.presets) { gradient in
-                            Text(gradient.name).tag(gradient.id)
-                        }
-                    }
-                case .image:
-                    LabeledContent("Image") {
-                        Button(document.workspaceArtboardAssetPath == nil ? "Choose…" : "Replace…", action: chooseWorkspaceArtboardImage)
-                    }
-                case .desktop:
-                    LabeledContent("Desktop image") {
-                        Button("Use Current", action: useWorkspaceDesktopImage)
-                    }
-                case .web:
-                    LabeledContent("URL") {
-                        DraftTextField(
-                            title: "",
-                            value: $document.workspaceArtboardWebURL,
-                            escapeBehavior: .clear,
-                            focusRequested: $workspaceURLFocusRequested,
-                            onCommit: WorkspaceWebURL.normalize,
-                            onCommitted: { _ in prepareWorkspaceWebURL() }
-                        )
-                        .accessibilityLabel("Workspace artboard URL")
-                    }
-                    if workspaceWebLoading {
-                        LabeledContent("Loading") {
-                            ProgressView()
-                                .controlSize(.small)
-                                .accessibilityLabel("Loading workspace web page")
-                        }
-                    }
-                }
-
-                if document.workspaceArtboardSource == .image || document.workspaceArtboardSource == .desktop,
-                   document.workspaceArtboardAssetPath != nil {
-                    Picker("Image sizing", selection: $document.workspaceArtboardScaleMode) {
-                        ForEach(ImageScaleMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                }
+                FillInspector(
+                    stack: $document.workspaceArtboardFills,
+                    capabilities: PaintOwner.workspaceArtboard.capabilities.fill,
+                    onChooseImage: choosePaintImageAsset,
+                    isEmbedded: true
+                )
             }
         }
         .formStyle(.grouped)
@@ -931,13 +875,7 @@ struct DesignerView: View {
         .frame(width: 340, height: workspaceArtboardControlsHeight)
     }
 
-    private var workspaceArtboardControlsHeight: CGFloat {
-        switch document.workspaceArtboardSource {
-        case .image, .desktop: 350
-        case .web: workspaceWebLoading ? 350 : 320
-        case .color, .gradient: 300
-        }
-    }
+    private var workspaceArtboardControlsHeight: CGFloat { 430 }
 
     private var arrowSystemImage: String {
         switch document.arrowStyle {
@@ -968,6 +906,7 @@ struct DesignerView: View {
                     imageScaleMode: document.workspaceArtboardScaleMode,
                     webURL: workspaceWebURL,
                     appearance: document.workspaceArtboardAppearance,
+                    fills: document.workspaceArtboardFills,
                     onWebLoadingChange: { loading in
                         workspaceWebLoading = loading
                     },
@@ -983,12 +922,14 @@ struct DesignerView: View {
                     canvasWidth: document.canvasWidth,
                     canvasHeight: document.canvasHeight,
                     items: document.items,
+                    layerTree: displayedLayerTree,
                     iconSize: document.iconSize,
                     textSize: document.textSize,
                     showGrain: document.showGrain,
                     showInstruction: document.showInstruction,
                     finderBackgroundVisible: document.finderBackgroundVisible,
                     finderBackgroundOpacity: document.finderBackgroundOpacity,
+                    finderBackgroundFills: document.finderBackgroundFills,
                     arrowVisible: document.arrowVisible,
                     arrowOpacity: document.arrowOpacity,
                     arrowBlendMode: document.arrowBlendMode,
@@ -1025,6 +966,7 @@ struct DesignerView: View {
                         if !extending { document.selectedItemIDs.removeAll() }
                     },
                     onSelectBackground: clearSelection,
+                    onCanvasTap: handleCanvasToolTap,
                     onVolumeNameChange: { document.volumeName = $0 },
                     onCancelEditing: clearSelection,
                     onSelect: { selectCanvasItem($0, extending: NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.shift)) }
@@ -1096,12 +1038,14 @@ struct DesignerView: View {
             canvasWidth: document.canvasWidth,
             canvasHeight: document.canvasHeight,
             items: document.items,
+            layerTree: displayedLayerTree,
             iconSize: document.iconSize,
             textSize: document.textSize,
             showGrain: document.showGrain,
             showInstruction: document.showInstruction,
             finderBackgroundVisible: document.finderBackgroundVisible,
             finderBackgroundOpacity: document.finderBackgroundOpacity,
+            finderBackgroundFills: document.finderBackgroundFills,
             arrowVisible: document.arrowVisible,
             arrowOpacity: document.arrowOpacity,
             arrowBlendMode: document.arrowBlendMode,
@@ -1156,7 +1100,8 @@ struct DesignerView: View {
                 image: workspaceArtboardImage,
                 imageScaleMode: document.workspaceArtboardScaleMode,
                 webURL: workspaceWebURL,
-                appearance: document.workspaceArtboardAppearance
+                appearance: document.workspaceArtboardAppearance,
+                fills: document.workspaceArtboardFills
             )
 
             if document.workspaceGridVisible {
@@ -1300,21 +1245,24 @@ struct DesignerView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(.bar)
         } else {
-            Form {
-                if selectedArtwork == .finderBackground {
-                    finderBackgroundInspector
-                } else if selectionCount > 1 {
-                    InspectorSection("\(selectionCount) Selected Items") {
-                        alignmentInspector
+            ScrollView {
+                VStack(spacing: DesignerTokens.spacingL) {
+                    if selectedArtwork == .finderBackground {
+                        finderBackgroundInspector
+                    } else if selectionCount > 1 {
+                        InspectorSection("\(selectionCount) Selected Items") {
+                            alignmentInspector
+                        }
+                    } else if selectedArtwork == .arrow {
+                        arrowInspector
+                    } else if let selectedID = document.selectedItemID {
+                        selectedItemInspector(id: selectedID)
                     }
-                } else if selectedArtwork == .arrow {
-                    arrowInspector
-                } else if let selectedID = document.selectedItemID {
-                    selectedItemInspector(id: selectedID)
                 }
+                .padding(DesignerTokens.inspectorPadding)
             }
-            .formStyle(.grouped)
-            .controlSize(.small)
+            .environment(\.inspectorSectionPresentation, .card)
+            .controlSize(.regular)
             .background(.bar)
         }
     }
@@ -1348,50 +1296,14 @@ struct DesignerView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-
-                Picker("Source", selection: $document.finderBackgroundSource) {
-                    ForEach(FinderBackgroundSource.allCases) { source in
-                        Text(source.displayName).tag(source)
-                    }
-                }
-
-                switch document.finderBackgroundSource {
-                case .template:
-                    Picker("Template artwork", selection: $document.style) {
-                        ForEach(BackgroundStyle.allCases) { style in
-                            Text(style.displayName).tag(style)
-                        }
-                    }
-                    StudioColorPicker("Accent color", hex: $document.accentHex)
-                case .color:
-                    StudioColorPicker("Background color", hex: $document.finderBackgroundColorHex)
-                case .gradient:
-                    Picker("Gradient", selection: $document.finderBackgroundGradientID) {
-                        ForEach(ArtboardGradient.presets) { gradient in
-                            Text(gradient.name).tag(gradient.id)
-                        }
-                    }
-                case .image:
-                    finderBackgroundImageControls
-                case .desktop:
-                    LabeledContent("Desktop image") {
-                        Button("Use Current", action: useFinderBackgroundDesktopImage)
-                    }
-                    if document.finderBackgroundAssetPath != nil { finderBackgroundSizingControl }
-                case .web:
-                    LabeledInspectorControl("URL") {
-                        DraftTextField(
-                            title: "",
-                            value: $document.finderBackgroundWebURL,
-                            onCancel: clearSelection
-                        )
-                        .accessibilityLabel("Finder background URL")
-                    }
-                }
-
-                Toggle("Texture grain", isOn: $document.showGrain)
                 Toggle("Install instruction", isOn: $document.showInstruction)
             }
+
+            FillInspector(
+                stack: $document.finderBackgroundFills,
+                capabilities: PaintOwner.finderBackground.capabilities.fill,
+                onChooseImage: choosePaintImageAsset
+            )
         }
     }
 
@@ -1560,9 +1472,11 @@ struct DesignerView: View {
                 }
             }
             typographyInspector(item: item)
-            InspectorSection("Fill") {
-                labelColorControl("Color", id: id)
-            }
+            FillInspector(
+                stack: itemFillsBinding(id: id),
+                capabilities: PaintOwner.text.capabilities.fill,
+                onChooseImage: choosePaintImageAsset
+            )
         } else if kind == .symbol {
             InspectorSection("Symbol") {
                 StudioSymbolPicker(
@@ -1570,12 +1484,23 @@ struct DesignerView: View {
                     symbolName: item.symbolName
                 )
             }
-            InspectorSection("Fill") {
-                labelColorControl("Color", id: id)
-            }
+            FillInspector(
+                stack: itemFillsBinding(id: id),
+                capabilities: PaintOwner.symbol.capabilities.fill,
+                onChooseImage: choosePaintImageAsset
+            )
         } else if kind == .shape {
-            InspectorSection("Fill") {
-                colorPicker("Color", hex: item.labelBackdropHex)
+            FillInspector(
+                stack: itemFillsBinding(id: id),
+                capabilities: PaintOwner.closedShape.capabilities.fill,
+                onChooseImage: choosePaintImageAsset
+            )
+            if let geometry = item.wrappedValue.geometry {
+                StrokeInspector(settings: itemStrokeBinding(id: id), geometry: geometry)
+            }
+        } else if kind == .path {
+            if let geometry = item.wrappedValue.geometry {
+                StrokeInspector(settings: itemStrokeBinding(id: id), geometry: geometry)
             }
         } else if kind == .image {
             InspectorSection("Layer") {
@@ -1594,6 +1519,11 @@ struct DesignerView: View {
                 }
             }
             iconArtworkEditor(id: id)
+            FillInspector(
+                stack: itemFillsBinding(id: id),
+                capabilities: PaintOwner.imageLayer.capabilities.fill,
+                onChooseImage: choosePaintImageAsset
+            )
         } else {
             InspectorSection("Label") {
                 LabeledInspectorControl("Text") {
@@ -1618,6 +1548,42 @@ struct DesignerView: View {
                 iconArtworkEditor(id: id)
             }
         }
+    }
+
+    private func itemFillsBinding(id: UUID) -> Binding<PaintStack> {
+        Binding(
+            get: {
+                guard let item = document.items.first(where: { $0.id == id }) else { return .empty }
+                return item.fills ?? item.legacyFills ?? .empty
+            },
+            set: { fills in
+                guard let index = document.items.firstIndex(where: { $0.id == id }) else { return }
+                document.items[index].fills = fills
+            }
+        )
+    }
+
+    private func itemStrokeBinding(id: UUID) -> Binding<StrokeSettings> {
+        Binding(
+            get: {
+                document.items.first(where: { $0.id == id })?.stroke
+                    ?? StrokeSettings.solid(hex: "1F2024", weight: 2, join: .round)
+            },
+            set: { stroke in
+                guard let index = document.items.firstIndex(where: { $0.id == id }) else { return }
+                document.items[index].stroke = stroke
+            }
+        )
+    }
+
+    private func choosePaintImageAsset() -> PaintAssetReference? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = ["svg", "pdf", "png", "tiff", "tif", "jpg", "jpeg"]
+            .compactMap { UTType(filenameExtension: $0) }
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return PaintAssetReference(path: url.path)
     }
 
     private func itemLabelBinding(id: UUID) -> Binding<String> {
@@ -1887,6 +1853,7 @@ struct DesignerView: View {
     }
 
     private func clearSelection() {
+        activeCanvasTool = .select
         NSApp.keyWindow?.makeFirstResponder(nil)
         document.selectedItemIDs.removeAll()
         resizeHandleItemID = nil
@@ -2176,7 +2143,7 @@ struct DesignerView: View {
         }
     }
 
-    private func chooseContentItem(_ kind: CanvasItemKind) {
+    private func chooseContentItem(_ kind: CanvasItemKind, at position: CGPoint? = nil) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseFiles = kind != .folder
@@ -2188,20 +2155,19 @@ struct DesignerView: View {
         var item = CanvasItem(
             kind: kind,
             label: url.lastPathComponent,
-            x: 150 + Double((document.items.count % 4) * 120),
-            y: 280,
+            x: position.map { Double($0.x) } ?? 150 + Double((document.items.count % 4) * 120),
+            y: position.map { Double($0.y) } ?? 280,
             sourcePath: url.path
         )
         if kind == .symlink { item.label = url.deletingPathExtension().lastPathComponent }
-        document.items.append(item)
-        document.selectedItemID = item.id
+        insertItem(item)
         selectedArtwork = nil
         resolvedIcons[item.id] = NSWorkspace.shared.icon(forFile: url.path)
         document.refreshEstimatedImageSize()
         registerUndo(snapshot, actionName: "Add Item")
     }
 
-    private func chooseArtworkImage() {
+    private func chooseArtworkImage(at position: CGPoint? = nil) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = ["svg", "pdf", "png", "tiff", "tif", "jpg", "jpeg"]
             .compactMap { UTType(filenameExtension: $0) }
@@ -2213,14 +2179,13 @@ struct DesignerView: View {
         let item = CanvasItem(
             kind: .image,
             label: url.deletingPathExtension().lastPathComponent,
-            x: 330,
-            y: 120,
+            x: position.map { Double($0.x) } ?? 330,
+            y: position.map { Double($0.y) } ?? 120,
             customIconPath: url.path,
             width: 220,
             height: 120
         )
-        document.items.append(item)
-        document.selectedItemID = item.id
+        insertItem(item)
         selectedArtwork = nil
         registerUndo(snapshot, actionName: "Add Artwork")
         Task { @MainActor in
@@ -2439,7 +2404,94 @@ struct DesignerView: View {
         )
     }
 
-    private func addItem(_ kind: CanvasItemKind) {
+    private func handleCanvasToolTap(_ point: CGPoint) {
+        switch activeCanvasTool {
+        case .select:
+            clearSelection()
+        case .content(let option):
+            switch option {
+            case .application:
+                buildSheetPresented = true
+            case .applicationsLink:
+                addItem(.applicationsLink, at: point)
+            case .file:
+                chooseContentItem(.file, at: point)
+            case .folder:
+                chooseContentItem(.folder, at: point)
+            case .symlink:
+                chooseContentItem(.symlink, at: point)
+            }
+        case .artwork(let option):
+            switch option {
+            case .image: chooseArtworkImage(at: point)
+            case .text: addItem(.text, at: point)
+            case .symbol: addItem(.symbol, at: point)
+            }
+        case .shape(let option):
+            addShape(option, at: point)
+        case .path(let option):
+            addPath(option, at: point)
+        }
+    }
+
+    private func insertItem(_ newItem: CanvasItem) {
+        var item = newItem
+        item.initializeLegacyFillsIfNeeded()
+        let role = LegacyDesignMigration.layerRole(for: item.kind)
+        let insertion = document.insertionPointForNewLayer(role: role)
+        document.items.append(item)
+        var tree = document.layerTree
+        do {
+            try tree.insert([.layer(item.id)], at: insertion, roles: document.layerRoles)
+            document.layerTree = tree
+        } catch {
+            document.normalizeLayerTree()
+        }
+        document.selectedLayerIDs = [item.id]
+    }
+
+    private func addShape(_ option: ShapeToolOption, at point: CGPoint) {
+        let snapshot = document.configuration
+        let geometry: VectorGeometry = option == .ellipse ? .ellipse : .rectangle(cornerRadius: 0)
+        var item = CanvasItem(
+            kind: .shape,
+            label: option.title,
+            x: Double(point.x),
+            y: Double(point.y),
+            width: 180,
+            height: 100,
+            geometry: geometry,
+            fills: PaintStack.solid(hex: document.accentHex)
+        )
+        item.initializeLegacyFillsIfNeeded()
+        insertItem(item)
+        selectedArtwork = nil
+        registerUndo(snapshot, actionName: "Add \(option.title)")
+    }
+
+    private func addPath(_ option: PathToolOption, at point: CGPoint) {
+        guard let preset = VectorPathPreset(rawValue: option.rawValue) else { return }
+        let snapshot = document.configuration
+        let size = CGSize(width: 180, height: 84)
+        let color = document.style == .glass || document.style == .aurora ? "FFFFFF" : "1F2024"
+        let stroke = preset.defaultStroke(colorHex: color, weight: 2.5)
+        let item = CanvasItem(
+            kind: .path,
+            label: option.title,
+            x: Double(point.x),
+            y: Double(point.y),
+            width: size.width,
+            height: size.height,
+            geometry: .path(preset.path(size: size, weight: stroke.weight)),
+            fills: .empty,
+            stroke: stroke
+        )
+        insertItem(item)
+        selectedArtwork = nil
+        registerUndo(snapshot, actionName: "Add \(option.title)")
+    }
+
+    private func addItem(_ kind: CanvasItemKind, at position: CGPoint? = nil) {
         if kind == .applicationsLink,
            let existing = document.items.first(where: { $0.kind == .applicationsLink }) {
             selectedArtwork = nil
@@ -2460,13 +2512,14 @@ struct DesignerView: View {
         case .text: label = "New Text"
         case .symbol: label = "Symbol"
         case .shape: label = "Shape"
+        case .path: label = "Path"
         }
 
         var item = CanvasItem(
             kind: kind,
             label: label,
-            x: kind.isArtwork ? 330 : 130 + Double((count % 4) * 130),
-            y: kind.isArtwork ? 110 : 280
+            x: position.map { Double($0.x) } ?? (kind.isArtwork ? 330 : 130 + Double((count % 4) * 130)),
+            y: position.map { Double($0.y) } ?? (kind.isArtwork ? 110 : 280)
         )
         if kind == .text {
             item.width = 280
@@ -2481,9 +2534,9 @@ struct DesignerView: View {
             item.height = 100
             item.labelBackdropHex = document.accentHex
         }
-        document.items.append(item)
+        item.initializeLegacyFillsIfNeeded()
+        insertItem(item)
         selectedArtwork = nil
-        document.selectedItemID = item.id
         registerUndo(snapshot, actionName: "Add Item")
     }
 

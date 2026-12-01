@@ -173,22 +173,63 @@ enum DesignerTokens {
     static let numericFieldWidth: CGFloat = 56
 }
 
-/// A native form section shared by the sidebars and selection inspector.
+enum InspectorSectionPresentation {
+    case form
+    case card
+}
+
+private struct InspectorSectionPresentationKey: EnvironmentKey {
+    static let defaultValue: InspectorSectionPresentation = .form
+}
+
+extension EnvironmentValues {
+    var inspectorSectionPresentation: InspectorSectionPresentation {
+        get { self[InspectorSectionPresentationKey.self] }
+        set { self[InspectorSectionPresentationKey.self] = newValue }
+    }
+}
+
+/// A native `Section` in settings sidebars and a purpose-built card in the selection inspector.
+/// The card path deliberately avoids `Form`: macOS Form rewrites text-field baselines and causes
+/// compound value/unit controls to split vertically even when their explicit constraints are valid.
 struct InspectorSection<Content: View>: View {
     let title: String
     @ViewBuilder let content: Content
+    @Environment(\.inspectorSectionPresentation) private var presentation
 
     init(_ title: String, @ViewBuilder content: () -> Content) {
         self.title = title
         self.content = content()
     }
 
+    @ViewBuilder
     var body: some View {
-        Section {
-            content
-        } header: {
-            Text(title)
+        switch presentation {
+        case .form:
+            Section {
+                content
+            } header: {
+                Text(title)
+            }
+        case .card:
+            VStack(alignment: .leading, spacing: DesignerTokens.spacingM) {
+                Text(title)
+                    .font(.headline)
+                content
+            }
+            .inspectorCardChrome()
         }
+    }
+}
+
+extension View {
+    func inspectorCardChrome() -> some View {
+        padding(DesignerTokens.inspectorPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color(nsColor: .controlBackgroundColor).opacity(0.72),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
     }
 }
 
@@ -272,47 +313,61 @@ struct CanvasToolbarButtonStyle: ButtonStyle {
     var isSelected = false
 
     func makeBody(configuration: Configuration) -> some View {
-        CanvasToolbarButtonBody(
-            configuration: configuration,
-            isSelected: isSelected
-        )
+        CanvasToolbarButtonBody(configuration: configuration, isSelected: isSelected)
     }
 
     private struct CanvasToolbarButtonBody: View {
         let configuration: Configuration
         let isSelected: Bool
-        @Environment(\.isEnabled) private var isEnabled
         @State private var isHovering = false
 
         var body: some View {
             configuration.label
-                .symbolRenderingMode(.monochrome)
-                .foregroundStyle(Color.primary)
                 .frame(minWidth: 30, minHeight: 28)
-                .background {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(background)
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(border, lineWidth: isHovering || isSelected ? 1 : 0)
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .scaleEffect(configuration.isPressed ? 0.96 : 1)
+                .modifier(
+                    CanvasToolbarChrome(
+                        isSelected: isSelected,
+                        isPressed: configuration.isPressed,
+                        isHovering: isHovering
+                    )
+                )
                 .onHover { isHovering = $0 }
-                .animation(.easeOut(duration: 0.12), value: isHovering)
-                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
-                .accessibilityValue(isEnabled ? (isSelected ? "Selected" : "Available") : "Unavailable")
         }
+    }
+}
 
-        private var background: Color {
-            if configuration.isPressed { return Color.primary.opacity(0.18) }
-            if isSelected { return Color.accentColor.opacity(0.20) }
-            if isHovering { return Color.primary.opacity(0.11) }
-            return .clear
-        }
+/// Shared visual chrome for both simple and split canvas tools. Keep these values stable so adding
+/// option chevrons does not change the toolbar's established hover behavior.
+struct CanvasToolbarChrome: ViewModifier {
+    let isSelected: Bool
+    let isPressed: Bool
+    let isHovering: Bool
+    @Environment(\.isEnabled) private var isEnabled
 
-        private var border: Color { Color.primary }
+    func body(content: Content) -> some View {
+        content
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(Color.primary)
+            .background {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(background)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(Color.primary, lineWidth: isHovering || isSelected ? 1 : 0)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .scaleEffect(isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.12), value: isHovering)
+            .animation(.easeOut(duration: 0.08), value: isPressed)
+            .accessibilityValue(isEnabled ? (isSelected ? "Selected" : "Available") : "Unavailable")
+    }
+
+    private var background: Color {
+        if isPressed { return Color.primary.opacity(0.18) }
+        if isSelected { return Color.accentColor.opacity(0.20) }
+        if isHovering { return Color.primary.opacity(0.11) }
+        return .clear
     }
 }
 
