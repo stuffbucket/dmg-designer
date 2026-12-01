@@ -220,181 +220,33 @@ struct DesignerView: View {
         document.normalizeLayerTree()
     }
 
-    private var addItemMenu: some View {
-        Menu {
-            Section("Disk Image Contents") {
-                Button("Application…", systemImage: "app") { buildSheetPresented = true }
-                Button("Applications Link", systemImage: "folder") { itemCommands.addItem(.applicationsLink) }
-                Button("File…", systemImage: "doc") { assetWorkflow.chooseContentItem(.file) }
-                Button("Folder…", systemImage: "folder") { assetWorkflow.chooseContentItem(.folder) }
-                Button("Symbolic Link…", systemImage: "arrow.trianglehead.branch") { assetWorkflow.chooseContentItem(.symlink) }
-            }
-            Section("Artwork") {
-                Button("Image…", systemImage: "photo") {
-                    assetWorkflow.chooseArtworkImage(reportError: reportStatus)
-                }
-                Button("Text", systemImage: "textformat") { itemCommands.addItem(.text) }
-                Button("SF Symbol", systemImage: "sparkles") { itemCommands.addItem(.symbol) }
-                Button("Shape", systemImage: "square.on.circle") { itemCommands.addItem(.shape) }
-            }
-        } label: {
-            Image(systemName: "plus")
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("Add content or artwork")
-    }
-
     private var canvasToolPalette: some View {
-        HStack(spacing: 4) {
-            Button {
-                activeCanvasTool = .select
-                clearSelection()
-            } label: { Image(systemName: "cursorarrow") }
-                .buttonStyle(CanvasToolbarButtonStyle(isSelected: activeCanvasTool == .select))
-                .help("Select and clear the current selection")
-                .accessibilityLabel("Select tool")
-
-            canvasToolbarSeparator
-
-            CanvasSplitToolButton(
-                option: $contentToolOption,
-                isSelected: isContentToolActive,
-                mainAction: { activeCanvasTool = .content($0) },
-                optionAction: { activeCanvasTool = .content($0) },
-                help: "Finder content"
+        CanvasToolPaletteView(
+            activeTool: Binding(
+                get: { activeCanvasTool },
+                set: { activeCanvasTool = $0 }
+            ),
+            contentOption: $contentToolOption,
+            artworkOption: $artworkToolOption,
+            shapeOption: $shapeToolOption,
+            pathOption: $pathToolOption,
+            workspaceControlsPresented: $workspaceArtboardControlsPresented,
+            canDelete: canDeleteSelectedItems,
+            onClearSelection: clearSelection,
+            onActivateArtwork: activateArtworkTool,
+            onDelete: itemCommands.deleteSelected
+        ) {
+            WorkspaceArtboardControls(
+                document: document,
+                mutations: mutations,
+                onChooseImage: assetWorkflow.choosePaintImage
             )
-
-            CanvasSplitToolButton(
-                option: $artworkToolOption,
-                isSelected: isArtworkToolActive,
-                mainAction: activateArtworkTool,
-                optionAction: activateArtworkTool,
-                help: "Artwork"
-            )
-
-            CanvasSplitToolButton(
-                option: $shapeToolOption,
-                isSelected: isShapeToolActive,
-                mainAction: { activeCanvasTool = .shape($0) },
-                optionAction: { activeCanvasTool = .shape($0) },
-                help: "Shape"
-            )
-
-            CanvasSplitToolButton(
-                option: $pathToolOption,
-                isSelected: isPathToolActive,
-                mainAction: { activeCanvasTool = .path($0) },
-                optionAction: { activeCanvasTool = .path($0) },
-                help: "Path and stroke"
-            )
-
-            canvasToolbarSeparator
-
-            Button {
-                workspaceArtboardControlsPresented.toggle()
-            } label: {
-                Image(systemName: "rectangle.fill.on.rectangle.fill")
-            }
-            .buttonStyle(CanvasToolbarButtonStyle(isSelected: workspaceArtboardControlsPresented))
-            .help("Edit the workspace artboard; it is not included in the DMG")
-            .accessibilityLabel("Workspace artboard settings")
-            .popover(isPresented: $workspaceArtboardControlsPresented, arrowEdge: .top) {
-                workspaceArtboardControls
-            }
-
-            canvasToolbarSeparator
-
-            Button {
-                if canDeleteSelectedItems { itemCommands.deleteSelected() }
-            } label: {
-                Image(systemName: canDeleteSelectedItems ? "trash" : "trash.slash")
-            }
-            .buttonStyle(CanvasToolbarButtonStyle())
-            .help(canDeleteSelectedItems ? "Delete selected items" : "Select a removable item to delete")
-            .accessibilityLabel("Delete selected items")
-            .disabled(!canDeleteSelectedItems)
         }
-        .controlSize(.large)
-        .padding(6)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .stroke(Color.primary, lineWidth: 1)
-        }
-        .shadow(color: Color(nsColor: .shadowColor).opacity(0.34), radius: 12, y: 5)
-        .pointingHandOnHover()
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Canvas tools")
-    }
-
-    private var isContentToolActive: Bool {
-        if case .content = activeCanvasTool { return true }
-        return false
-    }
-
-    private var isArtworkToolActive: Bool {
-        if case .artwork = activeCanvasTool { return true }
-        return false
-    }
-
-    private var isShapeToolActive: Bool {
-        if case .shape = activeCanvasTool { return true }
-        return false
-    }
-
-    private var isPathToolActive: Bool {
-        if case .path = activeCanvasTool { return true }
-        return false
-    }
-
-    private var canvasToolbarSeparator: some View {
-        Rectangle()
-            .fill(Color.primary)
-            .frame(width: 1, height: 22)
-            .accessibilityHidden(true)
     }
 
     private var canDeleteSelectedItems: Bool {
         document.items.contains { document.selectedItemIDs.contains($0.id) && $0.kind != .application }
     }
-
-    private var workspaceArtboardControls: some View {
-        ScrollView {
-            VStack(spacing: DesignerTokens.spacingL) {
-                InspectorSection("Workspace Artboard") {
-                    Picker(
-                        "Appearance",
-                        selection: undoableDocumentBinding(\.workspaceArtboardAppearance, actionName: "Change Workspace Appearance")
-                    ) {
-                        ForEach(PreviewAppearance.allCases) { appearance in
-                            Text(appearance.displayName).tag(appearance)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    InspectorSwitch(
-                        title: "Grid",
-                        isOn: undoableDocumentBinding(\.workspaceGridVisible, actionName: "Toggle Workspace Grid")
-                    )
-                }
-
-                FillInspector(
-                    stack: workspaceArtboardFillsBinding,
-                    capabilities: PaintOwner.workspaceArtboard.capabilities.fill,
-                    onChooseImage: assetWorkflow.choosePaintImage
-                )
-            }
-            .frame(width: 340 - DesignerTokens.inspectorPadding * 2)
-            .padding(DesignerTokens.inspectorPadding)
-        }
-        .environment(\.inspectorSectionPresentation, .card)
-        .controlSize(.regular)
-        .scrollIndicators(.never)
-        .frame(width: 340, height: workspaceArtboardControlsHeight)
-    }
-
-    private var workspaceArtboardControlsHeight: CGFloat { 430 }
 
     private var canvasWorkspace: some View {
         GeometryReader { proxy in
@@ -548,10 +400,6 @@ struct DesignerView: View {
         actionName: String
     ) -> Binding<Value> {
         mutations.binding(keyPath, actionName: actionName)
-    }
-
-    private var workspaceArtboardFillsBinding: Binding<PaintStack> {
-        undoableDocumentBinding(\.workspaceArtboardFills, actionName: "Edit Workspace Fill")
     }
 
     private func reportStatus(_ message: String) {
