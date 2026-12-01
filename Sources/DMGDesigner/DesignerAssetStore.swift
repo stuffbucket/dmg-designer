@@ -5,6 +5,13 @@ import Foundation
 @MainActor
 @Observable
 final class DesignerAssetStore {
+    struct ItemIdentity: Equatable {
+        let id: UUID
+        let kind: CanvasItemKind
+        let sourcePath: String?
+        let customIconPath: String?
+    }
+
     private(set) var resolvedIcons: [UUID: NSImage] = [:]
     private(set) var volumeIconImage: NSImage?
 
@@ -27,7 +34,36 @@ final class DesignerAssetStore {
         volumeIconImage = image
     }
 
+    func itemIdentities(in document: DesignDocument) -> [ItemIdentity] {
+        document.items.map { item in
+            ItemIdentity(
+                id: item.id,
+                kind: item.kind,
+                sourcePath: item.sourcePath ?? (item.kind == .application ? document.sourceAppPath : nil),
+                customIconPath: item.customIconPath
+            )
+        }
+    }
+
+    func reconcile(document: DesignDocument, previous: [ItemIdentity]) {
+        let current = itemIdentities(in: document)
+        let currentIDs = Set(current.map(\.id))
+        for id in Array(resolvedIcons.keys) where !currentIDs.contains(id) {
+            resolvedIcons[id] = nil
+        }
+
+        let previousByID = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
+        for identity in current where previousByID[identity.id] != identity {
+            guard let item = document.items.first(where: { $0.id == identity.id }) else { continue }
+            restore(item: item, document: document)
+        }
+    }
+
     func restore(document: DesignDocument) {
+        let currentIDs = Set(document.items.map(\.id))
+        for id in Array(resolvedIcons.keys) where !currentIDs.contains(id) {
+            resolvedIcons[id] = nil
+        }
         for item in document.items {
             restore(item: item, document: document)
         }
@@ -37,6 +73,7 @@ final class DesignerAssetStore {
     func restore(item: CanvasItem, document: DesignDocument) {
         if let path = item.customIconPath {
             let itemID = item.id
+            resolvedIcons[itemID] = nil
             Task { @MainActor [weak self] in
                 let image = try? await IconArtworkLoader.assetIcon(at: URL(fileURLWithPath: path))
                 guard document.items.contains(where: { $0.id == itemID && $0.customIconPath == path }) else { return }
@@ -46,6 +83,8 @@ final class DesignerAssetStore {
             resolvedIcons[item.id] = IconArtworkLoader.applicationIcon(at: URL(fileURLWithPath: path))
         } else if let path = item.sourcePath {
             resolvedIcons[item.id] = NSWorkspace.shared.icon(forFile: path)
+        } else {
+            resolvedIcons[item.id] = nil
         }
     }
 

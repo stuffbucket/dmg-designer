@@ -1,5 +1,4 @@
 import AppKit
-import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -34,6 +33,7 @@ struct DesignerView: View {
     @State private var assets: DesignerAssetStore
     @State private var itemCommands: CanvasItemCommands
     @State private var applicationWorkflow: ApplicationWorkflow
+    @State private var assetWorkflow: DesignerAssetWorkflow
     @State private var sidebarWidth: CGFloat = 220
     @State private var inspectorWidth: CGFloat = 320
     @State private var dragOrigins: [UUID: CGPoint] = [:]
@@ -68,18 +68,25 @@ struct DesignerView: View {
         self.onShowTemplates = onShowTemplates
         let mutations = DocumentMutationCoordinator(document: document)
         let assets = DesignerAssetStore()
-        _mutations = State(initialValue: mutations)
-        _selection = State(initialValue: EditorSelectionState(document: document))
-        _assets = State(initialValue: assets)
-        _itemCommands = State(initialValue: CanvasItemCommands(
+        let itemCommands = CanvasItemCommands(
             document: document,
             mutations: mutations,
             assets: assets
-        ))
+        )
+        _mutations = State(initialValue: mutations)
+        _selection = State(initialValue: EditorSelectionState(document: document))
+        _assets = State(initialValue: assets)
+        _itemCommands = State(initialValue: itemCommands)
         _applicationWorkflow = State(initialValue: ApplicationWorkflow(
             document: document,
             mutations: mutations,
             assets: assets
+        ))
+        _assetWorkflow = State(initialValue: DesignerAssetWorkflow(
+            document: document,
+            mutations: mutations,
+            assets: assets,
+            itemCommands: itemCommands
         ))
     }
 
@@ -143,12 +150,13 @@ struct DesignerView: View {
         .frame(minWidth: 1100, minHeight: 700)
         .onAppear {
             mutations.updateUndoManager(undoManager)
-            restoreArtwork()
+            assetWorkflow.restoreArtwork()
             applicationWorkflow.refresh()
             repairLayerTreeIfNeeded()
         }
-        .onChange(of: document.items.map(\.id)) { _, _ in
+        .onChange(of: assets.itemIdentities(in: document)) { previous, _ in
             repairLayerTreeIfNeeded()
+            assets.reconcile(document: document, previous: previous)
         }
         .onChange(of: document.sourceAppPath) { _, _ in
             applicationWorkflow.refresh()
@@ -202,10 +210,12 @@ struct DesignerView: View {
                 delete: itemCommands.deleteContextItems,
                 chooseApplicationSource: applicationWorkflow.chooseSource,
                 revealApplicationInFinder: applicationWorkflow.revealInFinder,
-                chooseOutputLocation: chooseOutputLocation,
-                chooseVolumeIcon: chooseVolumeIcon,
-                useApplicationVolumeIcon: useApplicationVolumeIcon,
-                resetVolumeIcon: resetVolumeIcon,
+                chooseOutputLocation: assetWorkflow.chooseOutputLocation,
+                chooseVolumeIcon: {
+                    assetWorkflow.chooseVolumeIcon { statusMessage = $0 }
+                },
+                useApplicationVolumeIcon: assetWorkflow.useApplicationVolumeIcon,
+                resetVolumeIcon: assetWorkflow.resetVolumeIcon,
                 clearSelection: clearSelection
             )
         )
@@ -229,12 +239,14 @@ struct DesignerView: View {
             Section("Disk Image Contents") {
                 Button("Application…", systemImage: "app") { buildSheetPresented = true }
                 Button("Applications Link", systemImage: "folder") { itemCommands.addItem(.applicationsLink) }
-                Button("File…", systemImage: "doc") { chooseContentItem(.file) }
-                Button("Folder…", systemImage: "folder") { chooseContentItem(.folder) }
-                Button("Symbolic Link…", systemImage: "arrow.trianglehead.branch") { chooseContentItem(.symlink) }
+                Button("File…", systemImage: "doc") { assetWorkflow.chooseContentItem(.file) }
+                Button("Folder…", systemImage: "folder") { assetWorkflow.chooseContentItem(.folder) }
+                Button("Symbolic Link…", systemImage: "arrow.trianglehead.branch") { assetWorkflow.chooseContentItem(.symlink) }
             }
             Section("Artwork") {
-                Button("Image…", systemImage: "photo") { chooseArtworkImage() }
+                Button("Image…", systemImage: "photo") {
+                    assetWorkflow.chooseArtworkImage(reportError: reportStatus)
+                }
                 Button("Text", systemImage: "textformat") { itemCommands.addItem(.text) }
                 Button("SF Symbol", systemImage: "sparkles") { itemCommands.addItem(.symbol) }
                 Button("Shape", systemImage: "square.on.circle") { itemCommands.addItem(.shape) }
@@ -384,7 +396,7 @@ struct DesignerView: View {
                 FillInspector(
                     stack: workspaceArtboardFillsBinding,
                     capabilities: PaintOwner.workspaceArtboard.capabilities.fill,
-                    onChooseImage: choosePaintImageAsset
+                    onChooseImage: assetWorkflow.choosePaintImage
                 )
             }
             .frame(width: 340 - DesignerTokens.inspectorPadding * 2)
@@ -678,9 +690,11 @@ struct DesignerView: View {
             applicationIcon: { applicationWorkflow.bundleIcon },
             applicationHasReadableIcon: { applicationWorkflow.hasReadableIcon },
             backgroundResolver: finderBackgroundResolver,
-            onChooseImage: choosePaintImageAsset,
-            onChooseIcon: chooseIconAsset(for:),
-            onRestoreIcon: restoreApplicationIcon(for:)
+            onChooseImage: assetWorkflow.choosePaintImage,
+            onChooseIcon: { itemID in
+                assetWorkflow.chooseIconAsset(for: itemID, reportError: reportStatus)
+            },
+            onRestoreIcon: assetWorkflow.restoreApplicationIcon
         )
     }
 
@@ -695,14 +709,8 @@ struct DesignerView: View {
         undoableDocumentBinding(\.workspaceArtboardFills, actionName: "Edit Workspace Fill")
     }
 
-    private func choosePaintImageAsset() -> PaintAssetReference? {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["svg", "pdf", "png", "tiff", "tif", "jpg", "jpeg"]
-            .compactMap { UTType(filenameExtension: $0) }
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        return PaintAssetReference(path: url.path)
+    private func reportStatus(_ message: String) {
+        statusMessage = message
     }
 
     private func selectCanvasItem(_ id: UUID, extending: Bool) {
@@ -721,101 +729,6 @@ struct DesignerView: View {
         mutations.register(snapshot: snapshot, actionName: actionName)
     }
 
-    private func chooseOutputLocation() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.directoryURL = URL(fileURLWithPath: document.outputLocationPath)
-        panel.prompt = "Choose"
-        panel.message = "Choose where the finished DMG file will be written."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        let snapshot = document.configuration
-        document.outputLocationPath = url.path
-        registerUndo(snapshot, actionName: "Change Output Location")
-    }
-
-    private func chooseVolumeIcon() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "icns") ?? .data]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.message = "Choose artwork for the mounted volume icon."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        let snapshot = document.configuration
-        Task { @MainActor in
-            do {
-                let image = try await IconArtworkLoader.assetIcon(at: url)
-                assets.setVolumeIcon(image)
-                document.customVolumeIconPath = url.path
-                document.volumeIconTreatment = .custom
-                registerUndo(snapshot, actionName: "Change Volume Icon")
-            } catch {
-                statusMessage = "The volume icon artwork could not be loaded: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func useApplicationVolumeIcon() {
-        guard applicationWorkflow.hasReadableIcon else { return }
-        let snapshot = document.configuration
-        document.volumeIconTreatment = .application
-        registerUndo(snapshot, actionName: "Use Application Volume Icon")
-    }
-
-    private func resetVolumeIcon() {
-        let snapshot = document.configuration
-        document.volumeIconTreatment = .systemDisk
-        document.customVolumeIconPath = nil
-        assets.setVolumeIcon(nil)
-        registerUndo(snapshot, actionName: "Reset Volume Icon")
-    }
-
-    private func chooseIconAsset(for itemID: UUID) {
-        guard let item = document.items.first(where: { $0.id == itemID }) else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["svg", "pdf", "png", "tiff", "tif", "jpg", "jpeg", "icns"]
-            .compactMap { UTType(filenameExtension: $0) }
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.message = item.kind == .application
-            ? "Choose vector or high-resolution artwork for this application icon."
-            : "Choose artwork for this image layer."
-        guard panel.runModal() == .OK, let url = panel.url,
-              let index = document.items.firstIndex(where: { $0.id == itemID }) else { return }
-
-        document.items[index].customIconPath = url.path
-        Task { @MainActor in
-            do {
-                try await assets.loadArtwork(itemID: itemID, path: url.path, document: document)
-            } catch {
-                if let index = document.items.firstIndex(where: {
-                    $0.id == itemID && $0.customIconPath == url.path
-                }) {
-                    document.items[index].customIconPath = nil
-                }
-                statusMessage = "The icon artwork could not be loaded: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func restoreApplicationIcon(for itemID: UUID) {
-        guard let index = document.items.firstIndex(where: { $0.id == itemID }) else { return }
-        let item = document.items[index]
-        document.items[index].customIconPath = nil
-        let sourcePath = item.sourcePath ?? document.sourceAppPath
-        if let sourcePath,
-           DesignDocument.hasReadableApplicationIcon(at: URL(fileURLWithPath: sourcePath)),
-           let image = IconArtworkLoader.applicationIcon(at: URL(fileURLWithPath: sourcePath)) {
-            assets[item.id] = image
-        } else {
-            assets[item.id] = nil
-        }
-    }
-
     private func reportWorkspaceWebFailure(_ error: Error) {
         let cocoaError = error as NSError
         guard !(cocoaError.domain == NSURLErrorDomain && cocoaError.code == NSURLErrorCancelled) else { return }
@@ -827,67 +740,6 @@ struct DesignerView: View {
     private func finishWorkspaceWebFailure() {
         workspaceWebFailure = nil
         workspaceArtboardControlsPresented = true
-    }
-
-    private func chooseContentItem(_ kind: CanvasItemKind, at position: CGPoint? = nil) {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        panel.canChooseFiles = kind != .folder
-        panel.canChooseDirectories = kind == .folder || kind == .symlink
-        panel.resolvesAliases = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        let snapshot = document.configuration
-        var item = CanvasItem(
-            kind: kind,
-            label: url.lastPathComponent,
-            x: position.map { Double($0.x) } ?? 150 + Double((document.items.count % 4) * 120),
-            y: position.map { Double($0.y) } ?? 280,
-            sourcePath: url.path
-        )
-        if kind == .symlink { item.label = url.deletingPathExtension().lastPathComponent }
-        itemCommands.insert(item)
-        assets[item.id] = NSWorkspace.shared.icon(forFile: url.path)
-        document.refreshEstimatedImageSize()
-        registerUndo(snapshot, actionName: "Add Item")
-    }
-
-    private func chooseArtworkImage(at position: CGPoint? = nil) {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["svg", "pdf", "png", "tiff", "tif", "jpg", "jpeg"]
-            .compactMap { UTType(filenameExtension: $0) }
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        let snapshot = document.configuration
-        let item = CanvasItem(
-            kind: .image,
-            label: url.deletingPathExtension().lastPathComponent,
-            x: position.map { Double($0.x) } ?? 330,
-            y: position.map { Double($0.y) } ?? 120,
-            customIconPath: url.path,
-            width: 220,
-            height: 120
-        )
-        itemCommands.insert(item)
-        registerUndo(snapshot, actionName: "Add Artwork")
-        Task { @MainActor in
-            do {
-                try await assets.loadArtwork(itemID: item.id, path: url.path, document: document)
-            } catch {
-                guard document.items.contains(where: {
-                    $0.id == item.id && $0.customIconPath == url.path
-                }) else { return }
-                itemCommands.delete(item)
-                statusMessage = "The artwork could not be loaded: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func restoreArtwork() {
-        assets.restore(document: document)
-        document.refreshEstimatedImageSize()
     }
 
     private func snappedCanvasValue(_ value: Double) -> Double {
@@ -983,8 +835,9 @@ struct DesignerView: View {
             // File-backed artwork is chosen first, then placed at the Finder artboard center. Unlike
             // drawing tools, it does not need a second canvas click just to open the file panel.
             activeCanvasTool = .select
-            chooseArtworkImage(
-                at: CGPoint(x: document.canvasWidth / 2, y: document.canvasHeight / 2)
+            assetWorkflow.chooseArtworkImage(
+                at: CGPoint(x: document.canvasWidth / 2, y: document.canvasHeight / 2),
+                reportError: reportStatus
             )
         } else {
             activeCanvasTool = .artwork(option)
@@ -1002,15 +855,16 @@ struct DesignerView: View {
             case .applicationsLink:
                 itemCommands.addItem(.applicationsLink, at: point)
             case .file:
-                chooseContentItem(.file, at: point)
+                assetWorkflow.chooseContentItem(.file, at: point)
             case .folder:
-                chooseContentItem(.folder, at: point)
+                assetWorkflow.chooseContentItem(.folder, at: point)
             case .symlink:
-                chooseContentItem(.symlink, at: point)
+                assetWorkflow.chooseContentItem(.symlink, at: point)
             }
         case .artwork(let option):
             switch option {
-            case .image: chooseArtworkImage(at: point)
+            case .image:
+                assetWorkflow.chooseArtworkImage(at: point, reportError: reportStatus)
             case .text: itemCommands.addItem(.text, at: point)
             case .symbol: itemCommands.addItem(.symbol, at: point)
             }
