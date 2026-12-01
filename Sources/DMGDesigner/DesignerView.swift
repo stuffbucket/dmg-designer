@@ -32,6 +32,7 @@ struct DesignerView: View {
     @State private var mutations: DocumentMutationCoordinator
     @State private var selection: EditorSelectionState
     @State private var assets: DesignerAssetStore
+    @State private var itemCommands: CanvasItemCommands
     @State private var sidebarWidth: CGFloat = 220
     @State private var inspectorWidth: CGFloat = 320
     @State private var dragOrigins: [UUID: CGPoint] = [:]
@@ -52,8 +53,6 @@ struct DesignerView: View {
     @AppStorage("canvasTool.shape") private var shapeToolOption: ShapeToolOption = .rectangle
     @AppStorage("canvasTool.path") private var pathToolOption: PathToolOption = .arrow
 
-    private static let layerPasteboardType = NSPasteboard.PasteboardType("com.stuffbucket.dmg-studio.canvas-items")
-
     private var activeCanvasTool: CanvasEditorTool {
         get { selection.activeTool }
         nonmutating set { selection.activeTool = newValue }
@@ -67,9 +66,16 @@ struct DesignerView: View {
     init(document: DesignDocument, onShowTemplates: @escaping () -> Void) {
         self.document = document
         self.onShowTemplates = onShowTemplates
-        _mutations = State(initialValue: DocumentMutationCoordinator(document: document))
+        let mutations = DocumentMutationCoordinator(document: document)
+        let assets = DesignerAssetStore()
+        _mutations = State(initialValue: mutations)
         _selection = State(initialValue: EditorSelectionState(document: document))
-        _assets = State(initialValue: DesignerAssetStore())
+        _assets = State(initialValue: assets)
+        _itemCommands = State(initialValue: CanvasItemCommands(
+            document: document,
+            mutations: mutations,
+            assets: assets
+        ))
     }
 
     var body: some View {
@@ -160,10 +166,10 @@ struct DesignerView: View {
         .focusedSceneValue(
             \.editorCommandActions,
             EditorCommandActions(
-                cut: cutSelected,
-                copy: copySelected,
-                paste: pasteItems,
-                delete: deleteSelected
+                cut: itemCommands.cutSelected,
+                copy: itemCommands.copySelected,
+                paste: itemCommands.paste,
+                delete: itemCommands.deleteSelected
             )
         )
         .onExitCommand(perform: clearSelection)
@@ -183,13 +189,13 @@ struct DesignerView: View {
             volumeIconImage: assets.volumeIconImage,
             applicationIcon: { applicationBundleIcon },
             applicationHasReadableIcon: { applicationHasReadableIcon },
-            canPasteItems: canPasteItems,
+            canPasteItems: itemCommands.canPaste,
             actions: DesignerSidebarActions(
-                cut: cut,
-                copy: copy,
-                paste: pasteItems,
-                duplicate: duplicateContextItems,
-                delete: deleteContextItems,
+                cut: itemCommands.cut,
+                copy: itemCommands.copy,
+                paste: itemCommands.paste,
+                duplicate: itemCommands.duplicate,
+                delete: itemCommands.deleteContextItems,
                 chooseApplicationSource: chooseApplicationSource,
                 revealApplicationInFinder: revealApplicationInFinder,
                 chooseOutputLocation: chooseOutputLocation,
@@ -232,16 +238,16 @@ struct DesignerView: View {
         Menu {
             Section("Disk Image Contents") {
                 Button("Application…", systemImage: "app") { buildSheetPresented = true }
-                Button("Applications Link", systemImage: "folder") { addItem(.applicationsLink) }
+                Button("Applications Link", systemImage: "folder") { itemCommands.addItem(.applicationsLink) }
                 Button("File…", systemImage: "doc") { chooseContentItem(.file) }
                 Button("Folder…", systemImage: "folder") { chooseContentItem(.folder) }
                 Button("Symbolic Link…", systemImage: "arrow.trianglehead.branch") { chooseContentItem(.symlink) }
             }
             Section("Artwork") {
                 Button("Image…", systemImage: "photo") { chooseArtworkImage() }
-                Button("Text", systemImage: "textformat") { addItem(.text) }
-                Button("SF Symbol", systemImage: "sparkles") { addItem(.symbol) }
-                Button("Shape", systemImage: "square.on.circle") { addItem(.shape) }
+                Button("Text", systemImage: "textformat") { itemCommands.addItem(.text) }
+                Button("SF Symbol", systemImage: "sparkles") { itemCommands.addItem(.symbol) }
+                Button("Shape", systemImage: "square.on.circle") { itemCommands.addItem(.shape) }
             }
         } label: {
             Image(systemName: "plus")
@@ -312,7 +318,7 @@ struct DesignerView: View {
             canvasToolbarSeparator
 
             Button {
-                if canDeleteSelectedItems { deleteSelected() }
+                if canDeleteSelectedItems { itemCommands.deleteSelected() }
             } label: {
                 Image(systemName: canDeleteSelectedItems ? "trash" : "trash.slash")
             }
@@ -904,7 +910,7 @@ struct DesignerView: View {
             sourcePath: url.path
         )
         if kind == .symlink { item.label = url.deletingPathExtension().lastPathComponent }
-        insertItem(item)
+        itemCommands.insert(item)
         assets[item.id] = NSWorkspace.shared.icon(forFile: url.path)
         document.refreshEstimatedImageSize()
         registerUndo(snapshot, actionName: "Add Item")
@@ -928,7 +934,7 @@ struct DesignerView: View {
             width: 220,
             height: 120
         )
-        insertItem(item)
+        itemCommands.insert(item)
         registerUndo(snapshot, actionName: "Add Artwork")
         Task { @MainActor in
             do {
@@ -937,7 +943,7 @@ struct DesignerView: View {
                 guard document.items.contains(where: {
                     $0.id == item.id && $0.customIconPath == url.path
                 }) else { return }
-                delete(item)
+                itemCommands.delete(item)
                 statusMessage = "The artwork could not be loaded: \(error.localizedDescription)"
             }
         }
@@ -1058,7 +1064,7 @@ struct DesignerView: View {
             case .application:
                 buildSheetPresented = true
             case .applicationsLink:
-                addItem(.applicationsLink, at: point)
+                itemCommands.addItem(.applicationsLink, at: point)
             case .file:
                 chooseContentItem(.file, at: point)
             case .folder:
@@ -1069,230 +1075,14 @@ struct DesignerView: View {
         case .artwork(let option):
             switch option {
             case .image: chooseArtworkImage(at: point)
-            case .text: addItem(.text, at: point)
-            case .symbol: addItem(.symbol, at: point)
+            case .text: itemCommands.addItem(.text, at: point)
+            case .symbol: itemCommands.addItem(.symbol, at: point)
             }
         case .shape(let option):
-            addShape(option, at: point)
+            itemCommands.addShape(option, at: point)
         case .path(let option):
-            addPath(option, at: point)
+            itemCommands.addPath(option, at: point)
         }
-    }
-
-    private func insertItem(_ newItem: CanvasItem) {
-        var item = newItem
-        item.initializeDefaultFillsIfNeeded()
-        let role = item.kind.layerRole
-        let insertion = document.insertionPointForNewLayer(role: role)
-        document.items.append(item)
-        var tree = document.layerTree
-        do {
-            try tree.insert([.layer(item.id)], at: insertion, roles: document.layerRoles)
-            document.layerTree = tree
-        } catch {
-            document.normalizeLayerTree()
-        }
-        document.selectedLayerIDs = [item.id]
-    }
-
-    private func addShape(_ option: ShapeToolOption, at point: CGPoint) {
-        let snapshot = document.configuration
-        let geometry: VectorGeometry = option == .ellipse ? .ellipse : .rectangle(cornerRadius: 0)
-        var item = CanvasItem(
-            kind: .shape,
-            label: option.title,
-            x: Double(point.x),
-            y: Double(point.y),
-            width: 180,
-            height: 100,
-            geometry: geometry,
-            fills: PaintStack.solid(hex: document.accentHex)
-        )
-        item.initializeDefaultFillsIfNeeded()
-        insertItem(item)
-        registerUndo(snapshot, actionName: "Add \(option.title)")
-    }
-
-    private func addPath(_ option: PathToolOption, at point: CGPoint) {
-        guard let preset = VectorPathPreset(rawValue: option.rawValue) else { return }
-        let snapshot = document.configuration
-        let size = CGSize(width: 180, height: 84)
-        let color = document.style == .glass || document.style == .aurora ? "FFFFFF" : "1F2024"
-        let stroke = preset.defaultStroke(colorHex: color, weight: 2.5)
-        let item = CanvasItem(
-            kind: .path,
-            label: option.title,
-            x: Double(point.x),
-            y: Double(point.y),
-            width: size.width,
-            height: size.height,
-            geometry: .path(preset.path(size: size, weight: stroke.weight)),
-            fills: .empty,
-            stroke: stroke
-        )
-        insertItem(item)
-        registerUndo(snapshot, actionName: "Add \(option.title)")
-    }
-
-    private func addItem(_ kind: CanvasItemKind, at position: CGPoint? = nil) {
-        if kind == .applicationsLink,
-           let existing = document.items.first(where: { $0.kind == .applicationsLink }) {
-                document.selectedItemID = existing.id
-            return
-        }
-
-        let snapshot = document.configuration
-        let count = document.items.count
-        let label: String
-        switch kind {
-        case .application: label = "Your App"
-        case .applicationsLink: label = "Applications"
-        case .file: label = "Read Me"
-        case .folder: label = "Folder"
-        case .symlink: label = "Link"
-        case .image: label = "Image"
-        case .text: label = "New Text"
-        case .symbol: label = "Symbol"
-        case .shape: label = "Shape"
-        case .path: label = "Path"
-        }
-
-        var item = CanvasItem(
-            kind: kind,
-            label: label,
-            x: position.map { Double($0.x) } ?? (kind.isArtwork ? 330 : 130 + Double((count % 4) * 130)),
-            y: position.map { Double($0.y) } ?? (kind.isArtwork ? 110 : 280)
-        )
-        if kind == .text {
-            item.width = 280
-            item.height = 54
-            item.labelTextHex = document.style == .glass || document.style == .aurora ? "FFFFFF" : "1F2024"
-        } else if kind == .symbol {
-            item.width = 80
-            item.height = 80
-            item.labelTextHex = document.accentHex
-        } else if kind == .shape {
-            item.width = 180
-            item.height = 100
-            item.labelBackdropHex = document.accentHex
-        }
-        item.initializeDefaultFillsIfNeeded()
-        insertItem(item)
-        registerUndo(snapshot, actionName: "Add Item")
-    }
-
-    private var canPasteItems: Bool {
-        NSPasteboard.general.data(forType: Self.layerPasteboardType) != nil
-    }
-
-    private func contextItemIDs(for item: CanvasItem) -> Set<UUID> {
-        document.selectedItemIDs.contains(item.id) ? document.selectedItemIDs : [item.id]
-    }
-
-    private func copy(_ item: CanvasItem) {
-        copyItems(withIDs: contextItemIDs(for: item))
-    }
-
-    private func cut(_ item: CanvasItem) {
-        let ids = contextItemIDs(for: item)
-        guard copyItems(withIDs: ids) else { return }
-        deleteItems(withIDs: ids, actionName: ids.count == 1 ? "Cut Item" : "Cut Items")
-    }
-
-    private func copySelected() {
-        _ = copyItems(withIDs: document.selectedItemIDs)
-    }
-
-    private func cutSelected() {
-        let ids = document.selectedItemIDs
-        guard copyItems(withIDs: ids) else { return }
-        deleteItems(withIDs: ids, actionName: ids.count == 1 ? "Cut Item" : "Cut Items")
-    }
-
-    @discardableResult
-    private func copyItems(withIDs ids: Set<UUID>) -> Bool {
-        let items = document.items.filter { ids.contains($0.id) }
-        guard !items.isEmpty, let data = try? JSONEncoder().encode(items) else { return false }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        return pasteboard.setData(data, forType: Self.layerPasteboardType)
-    }
-
-    private func pasteItems() {
-        guard let data = NSPasteboard.general.data(forType: Self.layerPasteboardType),
-              let decodedItems = try? JSONDecoder().decode([CanvasItem].self, from: data) else { return }
-        let copiedItems = decodedItems.filter { $0.kind != .application }
-        guard !copiedItems.isEmpty else { return }
-
-        let snapshot = document.configuration
-        var pastedIDs: Set<UUID> = []
-        for copiedItem in copiedItems {
-            var item = copiedItem
-            item.id = UUID()
-            item.x = min(document.canvasWidth - 20, item.x + 20)
-            item.y = min(document.canvasHeight - 20, item.y + 20)
-            document.items.append(item)
-            pastedIDs.insert(item.id)
-
-            assets.restore(item: item, document: document)
-        }
-        document.selectedItemIDs = pastedIDs
-        document.refreshEstimatedImageSize()
-        registerUndo(snapshot, actionName: copiedItems.count == 1 ? "Paste Item" : "Paste Items")
-    }
-
-    private func duplicateContextItems(_ item: CanvasItem) {
-        let ids = contextItemIDs(for: item)
-        let items = document.items.filter { ids.contains($0.id) }
-        guard !items.isEmpty else { return }
-        let snapshot = document.configuration
-        var duplicatedIDs: Set<UUID> = []
-        for original in items {
-            var copy = original
-            copy.id = UUID()
-            copy.x += 24
-            copy.y += 24
-            copy.label += " Copy"
-            document.items.append(copy)
-            assets.copyIcon(from: original.id, to: copy.id)
-            duplicatedIDs.insert(copy.id)
-        }
-        document.selectedItemIDs = duplicatedIDs
-        document.refreshEstimatedImageSize()
-        registerUndo(snapshot, actionName: items.count == 1 ? "Duplicate Item" : "Duplicate Items")
-    }
-
-    private func deleteContextItems(_ item: CanvasItem) {
-        let ids = contextItemIDs(for: item)
-        deleteItems(withIDs: ids, actionName: ids.count == 1 ? "Delete Item" : "Delete Items")
-    }
-
-    private func delete(_ item: CanvasItem) {
-        guard item.kind != .application else { return }
-        let snapshot = document.configuration
-        document.items.removeAll { $0.id == item.id }
-        assets.remove(itemID: item.id)
-        document.selectedItemIDs.remove(item.id)
-        if document.selectedItemIDs.isEmpty, let first = document.items.first?.id { document.selectedItemIDs = [first] }
-        document.refreshEstimatedImageSize()
-        registerUndo(snapshot, actionName: "Delete Item")
-    }
-
-    private func deleteSelected() {
-        let ids = document.selectedItemIDs
-        guard !ids.isEmpty else { return }
-        deleteItems(withIDs: ids, actionName: ids.count == 1 ? "Delete Item" : "Delete Items")
-    }
-
-    private func deleteItems(withIDs ids: Set<UUID>, actionName: String) {
-        let removableIDs = Set(document.items.lazy.filter { ids.contains($0.id) && $0.kind != .application }.map(\.id))
-        guard !removableIDs.isEmpty else { return }
-        let snapshot = document.configuration
-        document.items.removeAll { removableIDs.contains($0.id) }
-        for id in removableIDs { assets.remove(itemID: id) }
-        document.selectedItemIDs.subtract(removableIDs)
-        document.refreshEstimatedImageSize()
-        registerUndo(snapshot, actionName: actionName)
     }
 
     private func saveDesign() {
