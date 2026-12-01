@@ -185,7 +185,7 @@ final class CanvasItemCommands {
         guard !items.isEmpty else { return }
 
         mutations.perform(items.count == 1 ? "Duplicate Item" : "Duplicate Items") {
-            let insertionSelection = document.selectedLayerIDs
+            let insertionSelection = ids
             var duplicatedIDs: Set<UUID> = []
             for original in items {
                 var copy = original

@@ -2,6 +2,16 @@ import AppKit
 import SwiftUI
 
 struct DesignerView: View {
+    let document: DesignDocument
+    let onShowTemplates: () -> Void
+
+    var body: some View {
+        DesignerEditorContent(document: document, onShowTemplates: onShowTemplates)
+            .id(ObjectIdentifier(document))
+    }
+}
+
+private struct DesignerEditorContent: View {
     @Bindable var document: DesignDocument
     let onShowTemplates: () -> Void
     @Environment(\.undoManager) private var undoManager
@@ -128,7 +138,7 @@ struct DesignerView: View {
             volumeIconImage: editor.assets.volumeIconImage,
             applicationIcon: { editor.applicationWorkflow.bundleIcon },
             applicationHasReadableIcon: { editor.applicationWorkflow.hasReadableIcon },
-            canPasteItems: editor.itemCommands.canPaste,
+            canPasteItems: { editor.itemCommands.canPaste },
             actions: DesignerSidebarActions(
                 cut: editor.itemCommands.cut,
                 copy: editor.itemCommands.copy,

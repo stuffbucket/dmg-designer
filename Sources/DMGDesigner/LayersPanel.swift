@@ -11,7 +11,7 @@ struct LayersPanel: View {
     let resolvedIcons: [UUID: NSImage]
     let applicationDisplayName: String
     @Binding var collapsedGroupIDs: Set<UUID>
-    let canPasteItems: Bool
+    let canPasteItems: () -> Bool
     let onCut: (CanvasItem) -> Void
     let onCopy: (CanvasItem) -> Void
     let onPaste: () -> Void
@@ -116,7 +116,7 @@ struct LayersPanel: View {
         return [
             LayerMenuEntry(title: "Cut", isEnabled: item.kind != .application) { onCut(item) },
             LayerMenuEntry(title: "Copy") { onCopy(item) },
-            LayerMenuEntry(title: "Paste", isEnabled: canPasteItems) { onPaste() },
+            LayerMenuEntry(title: "Paste", isEnabled: canPasteItems()) { onPaste() },
             LayerMenuEntry(title: ""),
             LayerMenuEntry(title: "Duplicate", isEnabled: item.kind != .application) { onDuplicate(item) },
             LayerMenuEntry(title: "Delete", isEnabled: item.kind != .application) { onDelete(item) }

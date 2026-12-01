@@ -33,6 +33,34 @@ final class CanvasItemCommandsTests: XCTestCase {
         XCTAssertTrue(document.layerTree.isValid(roles: document.layerRoles))
     }
 
+    func testContextDuplicateUsesClickedItemAsInsertionAnchor() throws {
+        let document = DesignDocument(template: TemplateCatalog.templates[0])
+        let mutations = DocumentMutationCoordinator(document: document)
+        let commands = CanvasItemCommands(
+            document: document,
+            mutations: mutations,
+            assets: DesignerAssetStore()
+        )
+        let itemsByID = Dictionary(uniqueKeysWithValues: document.items.map { ($0.id, $0) })
+        let artworkItems = document.layerTree.nodeIDsInOrder.compactMap { id -> CanvasItem? in
+            guard let item = itemsByID[id], item.kind.layerRole == .artwork else { return nil }
+            return item
+        }
+        let selectedItem = try XCTUnwrap(artworkItems.first)
+        let clickedItem = try XCTUnwrap(artworkItems.last)
+        XCTAssertNotEqual(selectedItem.id, clickedItem.id)
+        document.selectedItemIDs = [selectedItem.id]
+
+        commands.duplicate(clickedItem)
+
+        let duplicateID = try XCTUnwrap(document.selectedItemIDs.first)
+        let order = document.layerTree.nodeIDsInOrder
+        let duplicateIndex = try XCTUnwrap(order.firstIndex(of: duplicateID))
+        let clickedIndex = try XCTUnwrap(order.firstIndex(of: clickedItem.id))
+        XCTAssertEqual(duplicateIndex + 1, clickedIndex)
+        XCTAssertTrue(document.layerTree.isValid(roles: document.layerRoles))
+    }
+
     func testDeleteRemovesMatchingLayerTreeNodeAndUndoRestoresBoth() throws {
         let document = DesignDocument(template: TemplateCatalog.templates[0])
         let undoManager = UndoManager()

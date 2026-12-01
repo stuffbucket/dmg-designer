@@ -55,7 +55,7 @@ struct DesignerSidebar: View {
     let volumeIconImage: NSImage?
     let applicationIcon: () -> NSImage?
     let applicationHasReadableIcon: () -> Bool
-    let canPasteItems: Bool
+    let canPasteItems: () -> Bool
     let actions: DesignerSidebarActions
 
     var body: some View {
