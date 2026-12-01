@@ -2,13 +2,6 @@ import AppKit
 import SwiftUI
 
 struct DesignerView: View {
-    private struct ResizeOrigin {
-        let x: Double
-        let y: Double
-        let width: Double
-        let height: Double
-    }
-
     @Bindable var document: DesignDocument
     let onShowTemplates: () -> Void
     @Environment(\.undoManager) private var undoManager
@@ -20,17 +13,15 @@ struct DesignerView: View {
     @State private var itemCommands: CanvasItemCommands
     @State private var applicationWorkflow: ApplicationWorkflow
     @State private var assetWorkflow: DesignerAssetWorkflow
+    @State private var canvasInteraction: CanvasInteractionController
     @State private var sidebarWidth: CGFloat = 220
     @State private var inspectorWidth: CGFloat = 320
-    @State private var dragOrigins: [UUID: CGPoint] = [:]
     @State private var buildSheetPresented = false
     @State private var statusMessage: String?
     @State private var workspaceArtboardControlsPresented = false
     @State private var workspaceWebLoading = false
     @State private var workspaceWebFailure: String?
-    @State private var dragSnapshot: DesignConfiguration?
     @State private var sidebarPanel: SidebarPanel = .layers
-    @State private var resizeOrigin: ResizeOrigin?
     @State private var collapsedLayerGroupIDs: Set<UUID> = []
     @State private var sizeStatusHovered = false
     @State private var exportAfterBuildSheetDismisses = false
@@ -73,6 +64,10 @@ struct DesignerView: View {
             mutations: mutations,
             assets: assets,
             itemCommands: itemCommands
+        ))
+        _canvasInteraction = State(initialValue: CanvasInteractionController(
+            document: document,
+            mutations: mutations
         ))
     }
 
@@ -289,8 +284,10 @@ struct DesignerView: View {
                     finderPreviewAppearance: document.finderPreviewAppearance,
                     iconProvider: { item in assets[item.id] },
                     labelBackgroundProvider: { item in effectiveFinderBackgroundHex(for: item) },
-                    itemGesture: { item in dragGesture(for: item, scale: scale) },
-                    resizeGesture: { item, handle in resizeGesture(for: item, handle: handle, scale: scale) },
+                    itemGesture: { item in canvasInteraction.dragGesture(for: item, scale: scale) },
+                    resizeGesture: { item, handle in
+                        canvasInteraction.resizeGesture(for: item, handle: handle, scale: scale)
+                    },
                     onSelectBackground: clearSelection,
                     onCanvasTap: handleCanvasToolTap,
                     onVolumeNameChange: { document.volumeName = $0 },
@@ -418,10 +415,6 @@ struct DesignerView: View {
         selection.clear()
     }
 
-    private func registerUndo(_ snapshot: DesignConfiguration, actionName: String) {
-        mutations.register(snapshot: snapshot, actionName: actionName)
-    }
-
     private func reportWorkspaceWebFailure(_ error: Error) {
         let cocoaError = error as NSError
         guard !(cocoaError.domain == NSURLErrorDomain && cocoaError.code == NSURLErrorCancelled) else { return }
@@ -433,94 +426,6 @@ struct DesignerView: View {
     private func finishWorkspaceWebFailure() {
         workspaceWebFailure = nil
         workspaceArtboardControlsPresented = true
-    }
-
-    private func snappedCanvasValue(_ value: Double) -> Double {
-        (value * 2).rounded() / 2
-    }
-
-    private func resizeGesture(for item: CanvasItem, handle: ResizeHandle, scale: CGFloat) -> AnyGesture<DragGesture.Value> {
-        AnyGesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { value in
-                    guard let index = document.items.firstIndex(where: { $0.id == item.id }) else { return }
-                    if resizeOrigin == nil {
-                        let width = item.width > 0 ? item.width : document.iconSize
-                        let height = item.height > 0 ? item.height : document.iconSize
-                        resizeOrigin = ResizeOrigin(x: item.x, y: item.y, width: width, height: height)
-                        dragSnapshot = document.configuration
-                    }
-                    guard let origin = resizeOrigin else { return }
-                    let adjustedScale = max(scale, 0.01)
-                    let dx = value.translation.width / adjustedScale
-                    let dy = value.translation.height / adjustedScale
-                    var left = origin.x - origin.width / 2
-                    var right = origin.x + origin.width / 2
-                    var top = origin.y - origin.height / 2
-                    var bottom = origin.y + origin.height / 2
-
-                    switch handle {
-                    case .topLeft: left += dx; top += dy
-                    case .top: top += dy
-                    case .topRight: right += dx; top += dy
-                    case .right: right += dx
-                    case .bottomRight: right += dx; bottom += dy
-                    case .bottom: bottom += dy
-                    case .bottomLeft: left += dx; bottom += dy
-                    case .left: left += dx
-                    }
-
-                    if right - left < 24 {
-                        if [.topLeft, .left, .bottomLeft].contains(handle) { left = right - 24 } else { right = left + 24 }
-                    }
-                    if bottom - top < 24 {
-                        if [.topLeft, .top, .topRight].contains(handle) { top = bottom - 24 } else { bottom = top + 24 }
-                    }
-
-                    document.items[index].width = snappedCanvasValue(right - left)
-                    document.items[index].height = snappedCanvasValue(bottom - top)
-                    document.items[index].x = snappedCanvasValue((left + right) / 2)
-                    document.items[index].y = snappedCanvasValue((top + bottom) / 2)
-                }
-                .onEnded { _ in
-                    resizeOrigin = nil
-                    if let snapshot = dragSnapshot {
-                        registerUndo(snapshot, actionName: "Resize Item")
-                    }
-                    dragSnapshot = nil
-                }
-        )
-    }
-
-    private func dragGesture(for item: CanvasItem, scale: CGFloat) -> AnyGesture<DragGesture.Value> {
-        AnyGesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { value in
-                                if dragOrigins.isEmpty {
-                        if !document.selectedItemIDs.contains(item.id) {
-                            document.selectedItemIDs = [item.id]
-                        }
-                        dragSnapshot = document.configuration
-                        for selectedItem in document.items where document.selectedItemIDs.contains(selectedItem.id) {
-                            dragOrigins[selectedItem.id] = CGPoint(x: selectedItem.x, y: selectedItem.y)
-                        }
-                    }
-
-                    let adjustedScale = max(scale, 0.01)
-                    for (id, origin) in dragOrigins {
-                        guard let index = document.items.firstIndex(where: { $0.id == id }) else { continue }
-                        document.items[index].x = snappedCanvasValue(min(640, max(20, origin.x + value.translation.width / adjustedScale)))
-                        document.items[index].y = snappedCanvasValue(min(380, max(20, origin.y + value.translation.height / adjustedScale)))
-                    }
-                }
-                .onEnded { _ in
-                    dragOrigins.removeAll()
-                    if let snapshot = dragSnapshot {
-                        registerUndo(snapshot, actionName: "Move Items")
-                    }
-                    dragSnapshot = nil
-                }
-        )
     }
 
     private func activateArtworkTool(_ option: ArtworkToolOption) {

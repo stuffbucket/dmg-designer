@@ -1,0 +1,155 @@
+import CoreGraphics
+import SwiftUI
+
+struct CanvasItemFrame: Equatable {
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+}
+
+/// Owns drag/resize sessions and commits one undo snapshot when each gesture ends.
+@MainActor
+final class CanvasInteractionController {
+    private let document: DesignDocument
+    private let mutations: DocumentMutationCoordinator
+
+    private var dragOrigins: [UUID: CGPoint] = [:]
+    private var gestureSnapshot: DesignConfiguration?
+    private var resizeOrigin: CanvasItemFrame?
+
+    init(document: DesignDocument, mutations: DocumentMutationCoordinator) {
+        self.document = document
+        self.mutations = mutations
+    }
+
+    func resizeGesture(
+        for item: CanvasItem,
+        handle: ResizeHandle,
+        scale: CGFloat
+    ) -> AnyGesture<DragGesture.Value> {
+        AnyGesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { [self] value in
+                    guard let index = document.items.firstIndex(where: { $0.id == item.id }) else { return }
+                    if resizeOrigin == nil {
+                        resizeOrigin = CanvasItemFrame(
+                            x: item.x,
+                            y: item.y,
+                            width: item.width > 0 ? item.width : document.iconSize,
+                            height: item.height > 0 ? item.height : document.iconSize
+                        )
+                        gestureSnapshot = document.configuration
+                    }
+                    guard let origin = resizeOrigin else { return }
+                    let frame = Self.resizedFrame(
+                        origin: origin,
+                        handle: handle,
+                        translation: value.translation,
+                        scale: scale
+                    )
+                    document.items[index].width = frame.width
+                    document.items[index].height = frame.height
+                    document.items[index].x = frame.x
+                    document.items[index].y = frame.y
+                }
+                .onEnded { [self] _ in
+                    resizeOrigin = nil
+                    if let snapshot = gestureSnapshot {
+                        mutations.register(snapshot: snapshot, actionName: "Resize Item")
+                    }
+                    gestureSnapshot = nil
+                }
+        )
+    }
+
+    func dragGesture(for item: CanvasItem, scale: CGFloat) -> AnyGesture<DragGesture.Value> {
+        AnyGesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { [self] value in
+                    if dragOrigins.isEmpty {
+                        if !document.selectedItemIDs.contains(item.id) {
+                            document.selectedItemIDs = [item.id]
+                        }
+                        gestureSnapshot = document.configuration
+                        for selectedItem in document.items where document.selectedItemIDs.contains(selectedItem.id) {
+                            dragOrigins[selectedItem.id] = CGPoint(x: selectedItem.x, y: selectedItem.y)
+                        }
+                    }
+
+                    let adjustedScale = max(scale, 0.01)
+                    let maximumX = max(20, document.canvasWidth - 20)
+                    let maximumY = max(20, document.canvasHeight - 20)
+                    for (id, origin) in dragOrigins {
+                        guard let index = document.items.firstIndex(where: { $0.id == id }) else { continue }
+                        document.items[index].x = Self.snap(
+                            min(maximumX, max(20, Double(origin.x + value.translation.width / adjustedScale)))
+                        )
+                        document.items[index].y = Self.snap(
+                            min(maximumY, max(20, Double(origin.y + value.translation.height / adjustedScale)))
+                        )
+                    }
+                }
+                .onEnded { [self] _ in
+                    dragOrigins.removeAll()
+                    if let snapshot = gestureSnapshot {
+                        mutations.register(snapshot: snapshot, actionName: "Move Items")
+                    }
+                    gestureSnapshot = nil
+                }
+        )
+    }
+
+    static func snap(_ value: Double) -> Double {
+        (value * 2).rounded() / 2
+    }
+
+    static func resizedFrame(
+        origin: CanvasItemFrame,
+        handle: ResizeHandle,
+        translation: CGSize,
+        scale: CGFloat,
+        minimumSize: Double = 24
+    ) -> CanvasItemFrame {
+        let adjustedScale = max(scale, 0.01)
+        let dx = Double(translation.width / adjustedScale)
+        let dy = Double(translation.height / adjustedScale)
+        var left = origin.x - origin.width / 2
+        var right = origin.x + origin.width / 2
+        var top = origin.y - origin.height / 2
+        var bottom = origin.y + origin.height / 2
+
+        switch handle {
+        case .topLeft: left += dx; top += dy
+        case .top: top += dy
+        case .topRight: right += dx; top += dy
+        case .right: right += dx
+        case .bottomRight: right += dx; bottom += dy
+        case .bottom: bottom += dy
+        case .bottomLeft: left += dx; bottom += dy
+        case .left: left += dx
+        }
+
+        if right - left < minimumSize {
+            if [.topLeft, .left, .bottomLeft].contains(handle) {
+                left = right - minimumSize
+            } else {
+                right = left + minimumSize
+            }
+        }
+        if bottom - top < minimumSize {
+            if [.topLeft, .top, .topRight].contains(handle) {
+                top = bottom - minimumSize
+            } else {
+                bottom = top + minimumSize
+            }
+        }
+
+        return CanvasItemFrame(
+            x: snap((left + right) / 2),
+            y: snap((top + bottom) / 2),
+            width: snap(right - left),
+            height: snap(bottom - top)
+        )
+    }
+}
