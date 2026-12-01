@@ -7,34 +7,37 @@ final class LayerTreeTests: XCTestCase {
     private let applications = UUID()
     private let panel = UUID()
     private let text = UUID()
-    private var arrow: UUID { LegacyDesignMigration.installArrowLayerID }
+    private let arrow = UUID()
     private var contents: UUID { LayerTree.finderContentsID }
 
     private var items: [CanvasItem] {
         [
-            CanvasItem(id: panel, kind: .shape, label: "Panel", x: 0, y: 0, zIndex: -10),
+            CanvasItem(id: panel, kind: .shape, label: "Panel", x: 0, y: 0),
             CanvasItem(id: app, kind: .application, label: "App", x: 0, y: 0),
             CanvasItem(id: applications, kind: .applicationsLink, label: "Applications", x: 0, y: 0),
-            CanvasItem(id: text, kind: .text, label: "Text", x: 0, y: 0, zIndex: 10)
+            CanvasItem(id: text, kind: .text, label: "Text", x: 0, y: 0),
+            CanvasItem(id: arrow, kind: .path, label: "Arrow", x: 0, y: 0, templateRole: .installArrow)
         ]
     }
 
-    private func migrated() -> (LayerTree, LayerRoleMap) {
-        (LegacyDesignMigration.layerTree(items: items), LegacyDesignMigration.layerRoles(items: items))
+    private func canonical() -> (LayerTree, LayerRoleMap) {
+        (
+            LayerTree(finderItemIDs: [applications, app], artworkIDs: [text, arrow, panel]),
+            LayerRoleMap(uniqueKeysWithValues: items.map { ($0.id, $0.kind.layerRole) })
+        )
     }
 
-    func testLegacyOrderHoistsFinderItemsAndHonorsZIndex() throws {
-        let (tree, roles) = migrated()
+    func testCanonicalTreeOrdersFinderItemsBeforeArtwork() throws {
+        let (tree, roles) = canonical()
         XCTAssertEqual(tree.layerIDsFrontToBack, [applications, app, text, arrow, panel])
         XCTAssertEqual(tree.validationIssues(roles: roles), [])
-        XCTAssertEqual(tree, LegacyDesignMigration.layerTree(items: items))
         XCTAssertEqual(tree.leavesBackToFront.first, .finderBackground)
         let decoded = try JSONDecoder().decode(LayerTree.self, from: JSONEncoder().encode(tree))
         XCTAssertEqual(decoded, tree)
     }
 
     func testGroupMoveAndPrune() throws {
-        var (tree, roles) = migrated()
+        var (tree, roles) = canonical()
         let group = UUID()
         try tree.group([arrow, text], groupID: group, name: "Group", roles: roles)
         XCTAssertEqual(tree.finderContents.children.map(\.id), [applications, app, group, panel])
@@ -52,7 +55,7 @@ final class LayerTreeTests: XCTestCase {
     }
 
     func testDropResolutionRedirectsToLegalDestinations() throws {
-        var (tree, roles) = migrated()
+        var (tree, roles) = canonical()
         let group = UUID()
         try tree.group([arrow, text], groupID: group, name: "Group", roles: roles)
 
@@ -74,7 +77,7 @@ final class LayerTreeTests: XCTestCase {
     }
 
     func testArrangeStaysWithinLegalBands() throws {
-        var (tree, roles) = migrated()
+        var (tree, roles) = canonical()
         try tree.arrange([panel], .bringToFront, roles: roles)
         XCTAssertEqual(tree.layerIDsFrontToBack, [applications, app, panel, text, arrow])
         try tree.arrange([panel], .sendBackward, roles: roles)
@@ -84,7 +87,7 @@ final class LayerTreeTests: XCTestCase {
     }
 
     func testNewLayerInsertionAndVisibilityInheritance() throws {
-        var (tree, roles) = migrated()
+        var (tree, roles) = canonical()
         let newLayer = UUID()
         roles[newLayer] = .artwork
         let point = tree.insertionPointForNewLayer(role: .artwork, selection: [arrow], roles: roles)
@@ -211,53 +214,5 @@ final class VectorStrokeOutlineTests: XCTestCase {
         let stroke = StrokeSettings.solid(hex: "000000", weight: 2, startTerminal: .round, endTerminal: .diamond, paintID: UUID())
         XCTAssertEqual(stroke.swappingTerminals().startTerminal, .diamond)
         XCTAssertEqual(stroke.swappingTerminals().swappingTerminals(), stroke)
-    }
-}
-
-final class LegacyDesignMigrationTests: XCTestCase {
-    private let legacy = LegacyDesignMigration.LegacyArrow(
-        style: .curved,
-        colorHex: "1F2024",
-        width: 2.5,
-        centerX: 330,
-        centerY: 214,
-        canvasWidth: 180,
-        canvasHeight: 44,
-        opacity: 0.8,
-        blendMode: .multiply
-    )
-
-    func testArrowMigrationIsDeterministic() throws {
-        let first = LegacyDesignMigration.migrateArrow(legacy)
-        XCTAssertEqual(first, LegacyDesignMigration.migrateArrow(legacy))
-        XCTAssertEqual(first.id, LegacyDesignMigration.installArrowLayerID)
-        XCTAssertEqual(first.templateRole, .installArrow)
-        XCTAssertEqual(first.frame, CGRect(x: 240, y: 192, width: 180, height: 44))
-        XCTAssertEqual(first.stroke.weight, 2.5)
-        XCTAssertEqual(first.stroke.startTerminal, .round)
-        XCTAssertEqual(first.stroke.endTerminal, .triangle)
-        XCTAssertEqual(first.opacity, 0.8)
-        XCTAssertTrue(first.isVisible)
-        XCTAssertFalse(first.geometry.isClosed)
-        let stroke = try JSONDecoder().decode(StrokeSettings.self, from: JSONEncoder().encode(first.stroke))
-        XCTAssertEqual(stroke, first.stroke)
-        let geometry = try JSONDecoder().decode(VectorGeometry.self, from: JSONEncoder().encode(first.geometry))
-        XCTAssertEqual(geometry, first.geometry)
-    }
-
-    func testHiddenAndUndrawnArrowsMigrateHidden() {
-        var none = legacy
-        none.style = .none
-        XCTAssertFalse(LegacyDesignMigration.migrateArrow(none).isVisible)
-        var tiny = legacy
-        tiny.canvasHeight = 6
-        XCTAssertFalse(LegacyDesignMigration.migrateArrow(tiny).isVisible)
-    }
-
-    func testSchemaGuard() {
-        XCTAssertNoThrow(try DesignSchema.checkCompatibility(5))
-        XCTAssertNoThrow(try DesignSchema.checkCompatibility(DesignSchema.currentVersion))
-        XCTAssertThrowsError(try DesignSchema.checkCompatibility(DesignSchema.currentVersion + 1))
-        XCTAssertThrowsError(try DesignSchema.checkCompatibility(0))
     }
 }

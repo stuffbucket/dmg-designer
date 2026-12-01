@@ -19,6 +19,8 @@ enum ResizeHandle: CaseIterable, Hashable {
     }
 }
 
+/// The Finder window mockup. Every visible layer, including the install Arrow, renders through the
+/// layer tree and `InstallerItemView`; the Finder background renders from its paint stack.
 struct FinderWindowPreview: View {
     let style: BackgroundStyle
     let accentHex: String
@@ -26,42 +28,20 @@ struct FinderWindowPreview: View {
     let canvasWidth: Double
     let canvasHeight: Double
     let items: [CanvasItem]
-    var layerTree: LayerTree? = nil
+    let layerTree: LayerTree
     let iconSize: Double
     let textSize: Double
-    let showGrain: Bool
     let showInstruction: Bool
     var finderBackgroundVisible: Bool = true
     var finderBackgroundOpacity: Double = 1
-    var finderBackgroundFills: PaintStack? = nil
-    var arrowVisible: Bool = true
-    var arrowOpacity: Double = 1
-    var arrowBlendMode: LayerBlendMode = .normal
-    let arrowStyle: ArrowStyle
-    let arrowColorHex: String
-    let arrowWidth: Double
-    let arrowX: Double
-    let arrowY: Double
-    let arrowCanvasWidth: Double
-    let arrowCanvasHeight: Double
-    let arrowSelected: Bool
-    var arrowResizeHandlesVisible: Bool = false
+    let finderBackgroundFills: PaintStack
     let selectedItemIDs: Set<UUID>
     var resizeHandleItemID: UUID? = nil
-    var finderBackgroundImage: NSImage? = nil
-    var finderBackgroundScaleMode: ImageScaleMode = .fill
-    var finderBackgroundSource: FinderBackgroundSource = .template
-    var finderBackgroundColorHex: String = "F2F1EE"
-    var finderBackgroundGradientID: String = ArtboardGradient.defaultID
-    var finderBackgroundWebURL: String = ""
     var finderPreviewAppearance: PreviewAppearance = .system
     var iconProvider: ((CanvasItem) -> NSImage?)? = nil
     var labelBackgroundProvider: ((CanvasItem) -> String)? = nil
-    var arrowGesture: AnyGesture<DragGesture.Value>? = nil
-    var arrowResizeGesture: ((ResizeHandle) -> AnyGesture<DragGesture.Value>)? = nil
     var itemGesture: ((CanvasItem) -> AnyGesture<DragGesture.Value>)?
     var resizeGesture: ((CanvasItem, ResizeHandle) -> AnyGesture<DragGesture.Value>)? = nil
-    var onSelectArrow: (() -> Void)? = nil
     var onSelectBackground: (() -> Void)? = nil
     var onCanvasTap: ((CGPoint) -> Void)? = nil
     var onVolumeNameChange: ((String) -> Void)? = nil
@@ -69,27 +49,17 @@ struct FinderWindowPreview: View {
     var onSelect: ((UUID) -> Void)?
 
     @State private var hoveredItemID: UUID?
-    @State private var arrowHovered = false
 
     private var itemsBackToFront: [CanvasItem] {
-        let lookup = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
-        if let layerTree {
-            return layerTree.leavesBackToFront.compactMap { leaf in
-                guard case .layer(let id) = leaf,
-                      let item = lookup[id],
-                      layerTree.isEffectivelyVisible(id, isLayerVisible: { lookup[$0]?.isVisible ?? true }) else {
-                    return nil
-                }
-                return item
+        let lookup = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return layerTree.leavesBackToFront.compactMap { leaf in
+            guard case .layer(let id) = leaf,
+                  let item = lookup[id],
+                  layerTree.isEffectivelyVisible(id, isLayerVisible: { lookup[$0]?.isVisible ?? true }) else {
+                return nil
             }
+            return item
         }
-        return items.enumerated()
-            .sorted { lhs, rhs in
-                lhs.element.zIndex == rhs.element.zIndex
-                    ? lhs.offset < rhs.offset
-                    : lhs.element.zIndex < rhs.element.zIndex
-            }
-            .map(\.element)
     }
 
     var body: some View {
@@ -99,30 +69,11 @@ struct FinderWindowPreview: View {
                 Color.white
 
                 if finderBackgroundVisible {
-                    if let finderBackgroundFills {
-                        FillStackView(stack: finderBackgroundFills)
-                            .environment(\.paintRenderQuality, .interactive)
-                            .environment(\.generatedPaintRenderer, finderGeneratedPaintRenderer.withFallback(.builtIn))
-                            .frame(width: canvasWidth, height: canvasHeight)
-                            .opacity(min(1, max(0, finderBackgroundOpacity)))
-                    } else {
-                        FinderBackgroundView(
-                            style: style,
-                            accentHex: accentHex,
-                            volumeName: volumeName,
-                            canvasWidth: canvasWidth,
-                            canvasHeight: canvasHeight,
-                            showGrain: showGrain,
-                            showInstruction: showInstruction,
-                            customImage: finderBackgroundImage,
-                            imageScaleMode: finderBackgroundScaleMode,
-                            source: finderBackgroundSource,
-                            colorHex: finderBackgroundColorHex,
-                            gradientID: finderBackgroundGradientID,
-                            webURL: finderBackgroundWebURL
-                        )
+                    FillStackView(stack: finderBackgroundFills)
+                        .environment(\.paintRenderQuality, .interactive)
+                        .environment(\.generatedPaintRenderer, finderGeneratedPaintRenderer.withFallback(.builtIn))
+                        .frame(width: canvasWidth, height: canvasHeight)
                         .opacity(min(1, max(0, finderBackgroundOpacity)))
-                    }
                 }
 
                 Color.clear
@@ -137,8 +88,6 @@ struct FinderWindowPreview: View {
                                 }
                             }
                     )
-
-                installArrow
 
                 ForEach(itemsBackToFront) { item in
                     if item.isVisible && (!item.isInstallInstruction || showInstruction) {
@@ -201,10 +150,8 @@ struct FinderWindowPreview: View {
 
     private func backgroundHex(atX x: Double, y: Double) -> String {
         FinderBackgroundContrast.approximateHex(
-            source: finderBackgroundSource,
+            fills: finderBackgroundFills,
             style: style,
-            colorHex: finderBackgroundColorHex,
-            gradientID: finderBackgroundGradientID,
             x: x,
             y: y,
             width: canvasWidth,
@@ -227,34 +174,12 @@ struct FinderWindowPreview: View {
                         volumeName: currentVolumeName,
                         canvasWidth: size.width,
                         canvasHeight: size.height,
-                        showGrain: false,
-                        showInstruction: instructionVisible,
-                        customImage: nil,
-                        imageScaleMode: .fill,
-                        source: .template,
-                        colorHex: "FFFFFF",
-                        gradientID: ArtboardGradient.defaultID,
-                        webURL: ""
+                        showInstruction: instructionVisible
                     )
                 )
             case .webPage:
-                return AnyView(
-                    FinderBackgroundView(
-                        style: fallbackStyle,
-                        accentHex: fallbackAccent,
-                        volumeName: currentVolumeName,
-                        canvasWidth: size.width,
-                        canvasHeight: size.height,
-                        showGrain: false,
-                        showInstruction: instructionVisible,
-                        customImage: nil,
-                        imageScaleMode: .fill,
-                        source: .web,
-                        colorHex: "FFFFFF",
-                        gradientID: ArtboardGradient.defaultID,
-                        webURL: paint.webURL ?? ""
-                    )
-                )
+                guard let value = paint.webURL, !value.isEmpty, let url = URL(string: value) else { return nil }
+                return AnyView(WebBackgroundView(url: url))
             default:
                 return nil
             }
@@ -309,43 +234,6 @@ struct FinderWindowPreview: View {
         AccessibleContrast.foregroundHex(backgroundHex: titleBarBackgroundHex)
     }
 
-    @ViewBuilder
-    private var installArrow: some View {
-        if !items.contains(where: { $0.templateRole == .installArrow }),
-           arrowVisible && arrowStyle != .none {
-            ZStack {
-                InstallArrowView(
-                    style: arrowStyle,
-                    color: Color(hex: arrowColorHex),
-                    lineWidth: arrowWidth
-                )
-                    .padding(8)
-                    .contentShape(Rectangle())
-                    .onTapGesture { onSelectArrow?() }
-                    .onHover { arrowHovered = $0 }
-                    .applyGesture(arrowGesture)
-                if arrowResizeHandlesVisible, let arrowResizeGesture {
-                    HandleOverlay(
-                        contrastHex: AccessibleContrast.foregroundHex(backgroundHex: backgroundHex(atX: arrowX, y: arrowY)),
-                        gestureProvider: arrowResizeGesture
-                    )
-                }
-            }
-            .frame(width: arrowCanvasWidth + 16, height: arrowCanvasHeight + 16)
-            .overlay {
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(
-                        arrowSelected || arrowHovered
-                            ? Color(hex: AccessibleContrast.foregroundHex(backgroundHex: backgroundHex(atX: arrowX, y: arrowY)))
-                            : .clear,
-                        lineWidth: 1
-                    )
-            }
-            .position(x: arrowX, y: arrowY)
-            .opacity(arrowOpacity)
-            .blendMode(arrowBlendMode.swiftUIValue)
-        }
-    }
 }
 
 private extension View {
@@ -385,135 +273,6 @@ private struct HandleOverlay: View {
                     .gesture(gestureProvider(handle))
             }
         }
-    }
-}
-
-/// Draws the shaft and head separately so thick strokes remain clean and the head follows the
-/// final tangent of every route. SwiftUI's built-in `Canvas` keeps the result vector-based in PNGs.
-struct InstallArrowView: View {
-    let style: ArrowStyle
-    let color: Color
-    let lineWidth: Double
-
-    var body: some View {
-        Canvas { context, size in
-            let renderedWidth = min(12, min(max(1, lineWidth), max(1, min(size.width, size.height) * 0.28)))
-            let geometry = InstallArrowGeometry(style: style, size: size, lineWidth: renderedWidth)
-            context.stroke(
-                geometry.shaft,
-                with: .color(color),
-                style: StrokeStyle(lineWidth: renderedWidth, lineCap: .round, lineJoin: .round)
-            )
-            context.fill(geometry.head, with: .color(color))
-        }
-    }
-}
-
-private struct InstallArrowGeometry {
-    let shaft: Path
-    let head: Path
-
-    init(style: ArrowStyle, size: CGSize, lineWidth: CGFloat) {
-        guard style != .none, size.width > 8, size.height > 8 else {
-            shaft = Path()
-            head = Path()
-            return
-        }
-
-        let padding = max(2, lineWidth * 0.55)
-        let headLength = min(size.width * 0.24, 14 + min(lineWidth, 14) * 0.9)
-        let headWidth = min(size.height * 0.72, 12 + min(lineWidth, 14) * 1.15)
-
-        let tip: CGPoint
-        let finalDirection: CGVector
-        switch style {
-        case .straight:
-            tip = CGPoint(x: size.width - padding, y: size.height * 0.50)
-            finalDirection = CGVector(dx: 1, dy: 0)
-        case .curved:
-            tip = CGPoint(x: size.width - padding, y: size.height * 0.64)
-            finalDirection = CGVector(dx: 1, dy: 0)
-        case .elbow:
-            tip = CGPoint(x: size.width - padding, y: size.height * 0.74)
-            finalDirection = CGVector(dx: 1, dy: 0)
-        case .handDrawn:
-            tip = CGPoint(x: size.width - padding, y: size.height * 0.28)
-            finalDirection = CGVector(dx: 1, dy: -0.34)
-        case .none:
-            shaft = Path()
-            head = Path()
-            return
-        }
-
-        let direction = Self.normalized(finalDirection)
-        let base = Self.offset(tip, by: Self.scaled(direction, by: -headLength))
-
-        var shaftPath = Path()
-        switch style {
-        case .straight:
-            shaftPath.move(to: CGPoint(x: padding, y: tip.y))
-            shaftPath.addLine(to: base)
-        case .curved:
-            let start = CGPoint(x: padding, y: size.height * 0.64)
-            shaftPath.move(to: start)
-            shaftPath.addCurve(
-                to: base,
-                control1: CGPoint(x: size.width * 0.28, y: size.height * 0.05),
-                control2: CGPoint(x: base.x - size.width * 0.26, y: base.y)
-            )
-        case .elbow:
-            let startY = size.height * 0.24
-            let endY = base.y
-            let bendX = size.width * 0.54
-            let radius = min(size.width * 0.07, abs(endY - startY) * 0.30)
-            shaftPath.move(to: CGPoint(x: padding, y: startY))
-            shaftPath.addLine(to: CGPoint(x: bendX - radius, y: startY))
-            shaftPath.addQuadCurve(
-                to: CGPoint(x: bendX, y: startY + radius),
-                control: CGPoint(x: bendX, y: startY)
-            )
-            shaftPath.addLine(to: CGPoint(x: bendX, y: endY - radius))
-            shaftPath.addQuadCurve(
-                to: CGPoint(x: bendX + radius, y: endY),
-                control: CGPoint(x: bendX, y: endY)
-            )
-            shaftPath.addLine(to: base)
-        case .handDrawn:
-            let start = CGPoint(x: padding, y: size.height * 0.78)
-            shaftPath.move(to: start)
-            shaftPath.addCurve(
-                to: base,
-                control1: CGPoint(x: size.width * 0.30, y: size.height * 0.92),
-                control2: Self.offset(base, by: Self.scaled(direction, by: -size.width * 0.28))
-            )
-        case .none:
-            break
-        }
-
-        let normal = CGVector(dx: -direction.dy, dy: direction.dx)
-        let upperBase = Self.offset(base, by: Self.scaled(normal, by: headWidth / 2))
-        let lowerBase = Self.offset(base, by: Self.scaled(normal, by: -headWidth / 2))
-        var headPath = Path()
-        headPath.move(to: tip)
-        headPath.addLine(to: upperBase)
-        headPath.addLine(to: lowerBase)
-        headPath.closeSubpath()
-
-        shaft = shaftPath
-        head = headPath
-    }
-
-    private static func normalized(_ vector: CGVector) -> CGVector {
-        let length = max(0.0001, hypot(vector.dx, vector.dy))
-        return CGVector(dx: vector.dx / length, dy: vector.dy / length)
-    }
-
-    private static func scaled(_ vector: CGVector, by scale: CGFloat) -> CGVector {
-        CGVector(dx: vector.dx * scale, dy: vector.dy * scale)
-    }
-
-    private static func offset(_ point: CGPoint, by vector: CGVector) -> CGPoint {
-        CGPoint(x: point.x + vector.dx, y: point.y + vector.dy)
     }
 }
 
@@ -591,8 +350,8 @@ struct InstallerItemView: View {
                     FillStackView(stack: fills)
                         .clipShape(RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous))
                 }
-            } else if let legacyFills = item.legacyFills, !legacyFills.isVisuallyEmpty {
-                FillStackView(stack: legacyFills)
+            } else if let defaultFills = item.defaultFills, !defaultFills.isVisuallyEmpty {
+                FillStackView(stack: defaultFills)
                     .clipShape(RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous))
             } else if let appIcon {
                 artworkImage(appIcon)
@@ -626,7 +385,7 @@ struct InstallerItemView: View {
         case .shape:
             VectorLayerView(
                 geometry: effectiveShapeGeometry,
-                fills: item.fills ?? item.legacyFills ?? .empty,
+                fills: item.fills ?? item.defaultFills ?? .empty,
                 stroke: item.stroke,
                 automaticBackdrop: PaintColor(hex: backgroundHex)
             )
@@ -767,30 +526,17 @@ struct InstallerItemView: View {
 /// The editor-only visual workspace behind the Finder mockup. Nothing drawn here is part of the
 /// Finder background or the generated disk image.
 struct WorkspaceArtboardView: View {
-    let source: WorkspaceArtboardSource
-    let colorHex: String
-    let gradientID: String
-    let image: NSImage?
-    let imageScaleMode: ImageScaleMode
-    let webURL: URL?
+    let fills: PaintStack
     let appearance: PreviewAppearance
-    var fills: PaintStack? = nil
     var onWebLoadingChange: (Bool) -> Void = { _ in }
     var onWebFailure: (Error) -> Void = { _ in }
 
     var body: some View {
-        GeometryReader { proxy in
-            ZStack {
-                if let fills {
-                    FillStackView(stack: fills)
-                        .environment(\.paintRenderQuality, .interactive)
-                        .environment(\.generatedPaintRenderer, workspaceGeneratedPaintRenderer.withFallback(.builtIn))
-                } else {
-                    Color(hex: colorHex)
-                    content(size: proxy.size)
-                }
-                appearanceOverlay
-            }
+        ZStack {
+            FillStackView(stack: fills)
+                .environment(\.paintRenderQuality, .interactive)
+                .environment(\.generatedPaintRenderer, workspaceGeneratedPaintRenderer.withFallback(.builtIn))
+            appearanceOverlay
         }
         .environment(\.colorScheme, colorScheme)
         .allowsHitTesting(false)
@@ -817,29 +563,6 @@ struct WorkspaceArtboardView: View {
     }
 
     @ViewBuilder
-    private func content(size: CGSize) -> some View {
-        switch source {
-        case .color:
-            EmptyView()
-        case .gradient:
-            ArtboardGradientView(gradient: ArtboardGradient.preset(id: gradientID))
-        case .image, .desktop:
-            if let image {
-                ScaledBackgroundImage(image: image, mode: imageScaleMode, size: size)
-            }
-        case .web:
-            if let webURL {
-                WebBackgroundView(
-                    url: webURL,
-                    appearance: appearance,
-                    onLoadingChange: onWebLoadingChange,
-                    onFailure: onWebFailure
-                )
-            }
-        }
-    }
-
-    @ViewBuilder
     private var appearanceOverlay: some View {
         switch colorScheme {
         case .light:
@@ -862,60 +585,23 @@ struct WorkspaceArtboardView: View {
     }
 }
 
-private struct ScaledBackgroundImage: View {
-    let image: NSImage
-    let mode: ImageScaleMode
-    let size: CGSize
-
-    @ViewBuilder
-    var body: some View {
-        switch mode {
-        case .fill, .crop:
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFill()
-                .frame(width: size.width, height: size.height)
-                .clipped()
-        case .fit:
-            Color.black.opacity(0.06)
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: size.width, height: size.height)
-        case .tile:
-            Image(nsImage: image)
-                .resizable(resizingMode: .tile)
-                .frame(width: size.width, height: size.height)
-                .clipped()
-        }
-    }
-}
-
+/// Renders the generated Finder template artwork (`GeneratedPaint.finderTemplate`) for a style.
 struct FinderBackgroundView: View {
     let style: BackgroundStyle
     let accentHex: String
     let volumeName: String
     let canvasWidth: Double
     let canvasHeight: Double
-    let showGrain: Bool
     let showInstruction: Bool
-    let customImage: NSImage?
-    let imageScaleMode: ImageScaleMode
-    let source: FinderBackgroundSource
-    let colorHex: String
-    var gradientID: String = ArtboardGradient.defaultID
-    let webURL: String
 
     private var accent: Color { Color(hex: accentHex) }
 
     private func generatedForeground(atX x: Double, y: Double, preferredHex: String? = nil) -> Color {
         let background = FinderBackgroundContrast.approximateHex(
-            source: source,
+            source: .template,
             style: style,
-            colorHex: colorHex,
-            gradientID: gradientID,
+            colorHex: "FFFFFF",
+            gradientID: ArtboardGradient.defaultID,
             x: x,
             y: y,
             width: canvasWidth,
@@ -926,60 +612,10 @@ struct FinderBackgroundView: View {
 
     var body: some View {
         ZStack {
-            finderBackground
-            if showGrain { GrainOverlay().opacity(0.15) }
-        }
-        .frame(width: canvasWidth, height: canvasHeight)
-    }
-
-    @ViewBuilder
-    private var finderBackground: some View {
-        switch source {
-        case .template:
             base
             artwork
-        case .color:
-            Color(hex: colorHex)
-        case .gradient:
-            ArtboardGradientView(gradient: ArtboardGradient.preset(id: gradientID))
-        case .image, .desktop:
-            if let customImage {
-                customBackground(customImage)
-            } else {
-                Color(hex: colorHex)
-            }
-        case .web:
-            if let url = URL(string: webURL), !webURL.isEmpty {
-                WebBackgroundView(url: url)
-            } else {
-                Color(hex: colorHex)
-            }
         }
-    }
-
-    @ViewBuilder
-    private func customBackground(_ image: NSImage) -> some View {
-        switch imageScaleMode {
-        case .fill, .crop:
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFill()
-                .frame(width: canvasWidth, height: canvasHeight)
-                .clipped()
-        case .fit:
-            Color.black.opacity(0.06)
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: canvasWidth, height: canvasHeight)
-        case .tile:
-            Image(nsImage: image)
-                .resizable(resizingMode: .tile)
-                .frame(width: canvasWidth, height: canvasHeight)
-                .clipped()
-        }
+        .frame(width: canvasWidth, height: canvasHeight)
     }
 
     @ViewBuilder
@@ -1218,29 +854,6 @@ struct Diamond: Shape {
         path.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
         path.closeSubpath()
         return path
-    }
-}
-
-struct GrainOverlay: View {
-    var body: some View {
-        Canvas { context, size in
-            for index in 0..<650 {
-                let x = pseudoRandom(index * 17 + 3) * size.width
-                let y = pseudoRandom(index * 29 + 11) * size.height
-                let alpha = 0.08 + pseudoRandom(index * 7) * 0.16
-                context.fill(
-                    Path(ellipseIn: CGRect(x: x, y: y, width: 1.1, height: 1.1)),
-                    with: .color(.black.opacity(alpha))
-                )
-            }
-        }
-        .blendMode(.multiply)
-        .allowsHitTesting(false)
-    }
-
-    private func pseudoRandom(_ seed: Int) -> Double {
-        let value = sin(Double(seed) * 12.9898) * 43758.5453
-        return value - floor(value)
     }
 }
 

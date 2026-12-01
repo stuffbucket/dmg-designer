@@ -6,7 +6,6 @@ import UniformTypeIdentifiers
 struct DesignerView: View {
     private enum ArtworkSelection {
         case finderBackground
-        case arrow
     }
 
     private enum SidebarPanel: String, CaseIterable, Identifiable {
@@ -63,29 +62,24 @@ struct DesignerView: View {
     @Environment(\.undoManager) private var undoManager
     @Environment(ProjectSession.self) private var projectSession
 
+    @State private var mutations: DocumentMutationCoordinator
     @State private var sidebarWidth: CGFloat = 220
     @State private var inspectorWidth: CGFloat = 320
     @State private var dragOrigins: [UUID: CGPoint] = [:]
     @State private var buildSheetPresented = false
     @State private var statusMessage: String?
     @State private var resolvedIcons: [UUID: NSImage] = [:]
-    @State private var finderBackgroundImage: NSImage?
-    @State private var workspaceArtboardImage: NSImage?
     @State private var workspaceArtboardControlsPresented = false
-    @State private var workspaceWebURL: URL?
     @State private var workspaceWebLoading = false
     @State private var workspaceWebFailure: String?
-    @State private var workspaceURLFocusRequested = false
     @State private var volumeIconImage: NSImage?
     @State private var selectedArtwork: ArtworkSelection?
     @State private var dragSnapshot: DesignConfiguration?
-    @State private var arrowDragOrigin: CGPoint?
     @State private var sidebarPanel: SidebarPanel = .layers
     @State private var applicationMetadata: ApplicationMetadata?
     @State private var resizeOrigin: ResizeOrigin?
     @State private var collapsedLayerGroupIDs: Set<UUID> = []
     @State private var resizeHandleItemID: UUID?
-    @State private var arrowResizeArmed = false
     @State private var sizeStatusHovered = false
     @State private var exportAfterBuildSheetDismisses = false
     @State private var activeCanvasTool: CanvasEditorTool = .select
@@ -95,6 +89,12 @@ struct DesignerView: View {
     @AppStorage("canvasTool.path") private var pathToolOption: PathToolOption = .arrow
 
     private static let layerPasteboardType = NSPasteboard.PasteboardType("com.stuffbucket.dmg-studio.canvas-items")
+
+    init(document: DesignDocument, onShowTemplates: @escaping () -> Void) {
+        self.document = document
+        self.onShowTemplates = onShowTemplates
+        _mutations = State(initialValue: DocumentMutationCoordinator(document: document))
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -140,9 +140,9 @@ struct DesignerView: View {
         }
         .frame(minWidth: 1100, minHeight: 700)
         .onAppear {
+            mutations.updateUndoManager(undoManager)
             restoreArtwork()
             refreshApplicationMetadata()
-            prepareWorkspaceWebURL()
             repairLayerTreeIfNeeded()
         }
         .onChange(of: document.items.map(\.id)) { _, _ in
@@ -154,12 +154,6 @@ struct DesignerView: View {
         }
         .onChange(of: document.customVolumeIconPath) { _, path in
             restoreVolumeIcon(at: path)
-        }
-        .onChange(of: document.workspaceArtboardSource) { _, _ in
-            prepareWorkspaceWebURL()
-        }
-        .onChange(of: document.workspaceArtboardWebURL) { _, _ in
-            prepareWorkspaceWebURL()
         }
         .onChange(of: document.configuration) { oldValue, newValue in
             var oldUserValues = oldValue
@@ -291,7 +285,7 @@ struct DesignerView: View {
     private var displayedLayerTree: LayerTree {
         let tree = document.layerTree
         if tree.isValid(roles: document.layerRoles) { return tree }
-        return tree.normalized(layers: document.items.map { ($0.id, LegacyDesignMigration.layerRole(for: $0.kind)) })
+        return tree.normalized(layers: document.items.map { ($0.id, $0.kind.layerRole) })
     }
 
     private func repairLayerTreeIfNeeded() {
@@ -314,7 +308,6 @@ struct DesignerView: View {
     private func setLayerOutlineSelection(_ ids: Set<UUID>) {
         activeCanvasTool = .select
         resizeHandleItemID = nil
-        arrowResizeArmed = false
         document.selectedLayerIDs = ids
         selectedArtwork = ids == [LayerTree.finderBackgroundID] ? .finderBackground : nil
     }
@@ -423,12 +416,20 @@ struct DesignerView: View {
 
     /// What the background layer shows, for its row in the layers list.
     private var finderBackgroundLayerName: String {
-        switch document.finderBackgroundSource {
-        case .template: document.style.displayName
-        case .color: "Color"
-        case .gradient: ArtboardGradient.preset(id: document.finderBackgroundGradientID).name
-        case .image, .desktop: "Custom"
-        case .web: "Web"
+        guard let paint = document.finderBackgroundFills.renderablePaints.last else { return "Empty" }
+        switch paint.content {
+        case .solid: return "Color"
+        case .gradient: return "Gradient"
+        case .image: return "Image"
+        case .generated(let generated):
+            switch generated.generator {
+            case .finderTemplate: return (generated.templateStyle ?? document.style).displayName
+            case .gradientPreset:
+                return ArtboardGradient.preset(id: generated.gradientPresetID ?? ArtboardGradient.defaultID).name
+            case .webPage: return "Web"
+            default: return "Generated"
+            }
+        default: return "Custom"
         }
     }
 
@@ -917,16 +918,6 @@ struct DesignerView: View {
 
     private var workspaceArtboardControlsHeight: CGFloat { 430 }
 
-    private var arrowSystemImage: String {
-        switch document.arrowStyle {
-        case .curved: "arrowshape.turn.up.right"
-        case .straight: "arrow.right"
-        case .elbow: "arrow.turn.right.up"
-        case .handDrawn: "arrow.up.right"
-        case .none: "arrow.right.circle"
-        }
-    }
-
     private var canvasWorkspace: some View {
         GeometryReader { proxy in
             let availableWidth = max(300, proxy.size.width - 80)
@@ -939,14 +930,8 @@ struct DesignerView: View {
                     .onTapGesture(perform: clearSelection)
 
                 WorkspaceArtboardView(
-                    source: document.workspaceArtboardSource,
-                    colorHex: document.workspaceArtboardColorHex,
-                    gradientID: document.workspaceArtboardGradientID,
-                    image: workspaceArtboardImage,
-                    imageScaleMode: document.workspaceArtboardScaleMode,
-                    webURL: workspaceWebURL,
-                    appearance: document.workspaceArtboardAppearance,
                     fills: document.workspaceArtboardFills,
+                    appearance: document.workspaceArtboardAppearance,
                     onWebLoadingChange: { loading in
                         workspaceWebLoading = loading
                     },
@@ -965,46 +950,17 @@ struct DesignerView: View {
                     layerTree: displayedLayerTree,
                     iconSize: document.iconSize,
                     textSize: document.textSize,
-                    showGrain: document.showGrain,
                     showInstruction: document.showInstruction,
                     finderBackgroundVisible: document.finderBackgroundVisible,
                     finderBackgroundOpacity: document.finderBackgroundOpacity,
                     finderBackgroundFills: document.finderBackgroundFills,
-                    arrowVisible: document.arrowVisible,
-                    arrowOpacity: document.arrowOpacity,
-                    arrowBlendMode: document.arrowBlendMode,
-                    arrowStyle: document.arrowStyle,
-                    arrowColorHex: document.arrowColorHex,
-                    arrowWidth: document.arrowWidth,
-                    arrowX: document.arrowX,
-                    arrowY: document.arrowY,
-                    arrowCanvasWidth: document.arrowCanvasWidth,
-                    arrowCanvasHeight: document.arrowCanvasHeight,
-                    arrowSelected: selectedArtwork == .arrow,
-                    arrowResizeHandlesVisible: arrowResizeArmed,
                     selectedItemIDs: document.selectedItemIDs,
                     resizeHandleItemID: resizeHandleItemID,
-                    finderBackgroundImage: finderBackgroundImage,
-                    finderBackgroundScaleMode: document.finderBackgroundScaleMode,
-                    finderBackgroundSource: document.finderBackgroundSource,
-                    finderBackgroundColorHex: document.finderBackgroundColorHex,
-                    finderBackgroundGradientID: document.finderBackgroundGradientID,
-                    finderBackgroundWebURL: document.finderBackgroundWebURL,
                     finderPreviewAppearance: document.finderPreviewAppearance,
                     iconProvider: { item in resolvedIcons[item.id] },
                     labelBackgroundProvider: { item in effectiveFinderBackgroundHex(for: item) },
-                    arrowGesture: arrowDragGesture(scale: scale),
-                    arrowResizeGesture: { handle in arrowResizeGesture(handle: handle, scale: scale) },
                     itemGesture: { item in dragGesture(for: item, scale: scale) },
                     resizeGesture: { item, handle in resizeGesture(for: item, handle: handle, scale: scale) },
-                    onSelectArrow: {
-                        let extending = NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.shift)
-                        let wasSelected = selectedArtwork == .arrow
-                        selectedArtwork = .arrow
-                        arrowResizeArmed = wasSelected && !extending
-                        resizeHandleItemID = nil
-                        if !extending { document.selectedItemIDs.removeAll() }
-                    },
                     onSelectBackground: clearSelection,
                     onCanvasTap: handleCanvasToolTap,
                     onVolumeNameChange: { document.volumeName = $0 },
@@ -1081,39 +1037,17 @@ struct DesignerView: View {
             layerTree: displayedLayerTree,
             iconSize: document.iconSize,
             textSize: document.textSize,
-            showGrain: document.showGrain,
             showInstruction: document.showInstruction,
             finderBackgroundVisible: document.finderBackgroundVisible,
             finderBackgroundOpacity: document.finderBackgroundOpacity,
             finderBackgroundFills: document.finderBackgroundFills,
-            arrowVisible: document.arrowVisible,
-            arrowOpacity: document.arrowOpacity,
-            arrowBlendMode: document.arrowBlendMode,
-            arrowStyle: document.arrowStyle,
-            arrowColorHex: document.arrowColorHex,
-            arrowWidth: document.arrowWidth,
-            arrowX: document.arrowX,
-            arrowY: document.arrowY,
-            arrowCanvasWidth: document.arrowCanvasWidth,
-            arrowCanvasHeight: document.arrowCanvasHeight,
-            arrowSelected: false,
-            arrowResizeHandlesVisible: false,
             selectedItemIDs: [],
             resizeHandleItemID: nil,
-            finderBackgroundImage: finderBackgroundImage,
-            finderBackgroundScaleMode: document.finderBackgroundScaleMode,
-            finderBackgroundSource: document.finderBackgroundSource,
-            finderBackgroundColorHex: document.finderBackgroundColorHex,
-            finderBackgroundGradientID: document.finderBackgroundGradientID,
-            finderBackgroundWebURL: document.finderBackgroundWebURL,
             finderPreviewAppearance: document.finderPreviewAppearance,
             iconProvider: { item in resolvedIcons[item.id] },
             labelBackgroundProvider: { item in effectiveFinderBackgroundHex(for: item) },
-            arrowGesture: nil,
-            arrowResizeGesture: nil,
             itemGesture: nil,
             resizeGesture: nil,
-            onSelectArrow: nil,
             onVolumeNameChange: nil,
             onCancelEditing: nil,
             onSelect: nil
@@ -1134,14 +1068,8 @@ struct DesignerView: View {
 
         return ZStack {
             WorkspaceArtboardView(
-                source: document.workspaceArtboardSource,
-                colorHex: document.workspaceArtboardColorHex,
-                gradientID: document.workspaceArtboardGradientID,
-                image: workspaceArtboardImage,
-                imageScaleMode: document.workspaceArtboardScaleMode,
-                webURL: workspaceWebURL,
-                appearance: document.workspaceArtboardAppearance,
-                fills: document.workspaceArtboardFills
+                fills: document.workspaceArtboardFills,
+                appearance: document.workspaceArtboardAppearance
             )
 
             if document.workspaceGridVisible {
@@ -1157,10 +1085,11 @@ struct DesignerView: View {
 
     private func captureScreenshot(_ target: ScreenshotTarget) {
         switch target {
-        case .finderWindow where document.finderBackgroundSource == .web:
+        case .finderWindow where document.finderBackgroundFills.containsVisibleWebPage:
             statusMessage = "Web Finder backgrounds cannot currently be captured. Choose a template, color, gradient, or image background first."
             return
-        case .overallScene where document.finderBackgroundSource == .web || document.workspaceArtboardSource == .web:
+        case .overallScene where document.finderBackgroundFills.containsVisibleWebPage
+            || document.workspaceArtboardFills.containsVisibleWebPage:
             statusMessage = "Web backgrounds cannot currently be captured in scene screenshots. Choose a color, gradient, or image first."
             return
         default:
@@ -1219,31 +1148,24 @@ struct DesignerView: View {
     }
 
     private func effectiveFinderBackgroundHex(for item: CanvasItem) -> String {
-        guard document.finderBackgroundVisible else { return "FFFFFF" }
-        let backgroundHex: String
-        if document.finderBackgroundSource == .image || document.finderBackgroundSource == .desktop,
-           let sampled = finderBackgroundImage?.sampledHex(
-               normalizedX: item.x / max(document.canvasWidth, 1),
-               normalizedY: item.y / max(document.canvasHeight, 1)
-           ) {
-            backgroundHex = sampled
-        } else {
-            backgroundHex = FinderBackgroundContrast.approximateHex(
-                source: document.finderBackgroundSource,
-                style: document.style,
-                colorHex: document.finderBackgroundColorHex,
-                gradientID: document.finderBackgroundGradientID,
-                x: item.x,
-                y: item.y,
-                width: document.canvasWidth,
-                height: document.canvasHeight
-            )
-        }
-        return AccessibleContrast.blendedHex(
-            foregroundHex: backgroundHex,
-            over: "FFFFFF",
-            alpha: document.finderBackgroundOpacity
-        )
+        FinderBackgroundResolver(
+            document: document,
+            sampleImage: { asset, item in
+                Self.cachedImage(atPath: asset.path)?.sampledHex(
+                    normalizedX: item.x / max(document.canvasWidth, 1),
+                    normalizedY: item.y / max(document.canvasHeight, 1)
+                )
+            }
+        ).effectiveHex(for: item)
+    }
+
+    private static let paintImageCache = NSCache<NSString, NSImage>()
+
+    private static func cachedImage(atPath path: String) -> NSImage? {
+        if let cached = paintImageCache.object(forKey: path as NSString) { return cached }
+        guard let image = NSImage(contentsOfFile: path) else { return nil }
+        paintImageCache.setObject(image, forKey: path as NSString)
+        return image
     }
 
     private var workspaceGrid: some View {
@@ -1293,8 +1215,6 @@ struct DesignerView: View {
                         InspectorSection("\(selectionCount) Selected Items") {
                             alignmentInspector
                         }
-                    } else if selectedArtwork == .arrow {
-                        arrowInspector
                     } else if let selectedID = document.selectedItemID {
                         selectedItemInspector(id: selectedID)
                     }
@@ -1366,74 +1286,6 @@ struct DesignerView: View {
                 capabilities: PaintOwner.finderBackground.capabilities.fill,
                 onChooseImage: choosePaintImageAsset
             )
-        }
-    }
-
-    @ViewBuilder
-    private var finderBackgroundImageControls: some View {
-        LabeledContent("Image") {
-            Button(document.finderBackgroundAssetPath == nil ? "Choose…" : "Replace…", action: chooseFinderBackgroundImage)
-        }
-        if document.finderBackgroundAssetPath != nil { finderBackgroundSizingControl }
-    }
-
-    private var finderBackgroundSizingControl: some View {
-        Picker("Image sizing", selection: $document.finderBackgroundScaleMode) {
-            ForEach(ImageScaleMode.allCases) { mode in
-                Text(mode.displayName).tag(mode)
-            }
-        }
-    }
-
-    private var arrowInspector: some View {
-        Group {
-            AppearanceInspector(
-                isVisible: undoableDocumentBinding(\.arrowVisible, actionName: "Toggle Arrow"),
-                blendMode: undoableDocumentBinding(\.arrowBlendMode, actionName: "Change Arrow Blend Mode")
-            ) {
-                precisionField(
-                    "Opacity",
-                    value: Binding(
-                        get: { document.arrowOpacity * 100 },
-                        set: { value in
-                            let normalized = min(1, max(0, value / 100))
-                            guard document.arrowOpacity != normalized else { return }
-                            performInspectorMutation("Change Arrow Opacity") {
-                                document.arrowOpacity = normalized
-                            }
-                        }
-                    ),
-                    suffix: "%"
-                )
-            }
-
-            InspectorSection("Install Arrow") {
-                Picker("Style", selection: $document.arrowStyle) {
-                    ForEach(ArrowStyle.allCases) { style in
-                        Text(style.displayName).tag(style)
-                    }
-                }
-                StudioColorPicker("Color", hex: $document.arrowColorHex)
-                precisionField(
-                    "Stroke",
-                    value: Binding(
-                        get: { document.arrowWidth },
-                        set: { document.arrowWidth = min(12, max(1, $0)) }
-                    ),
-                    suffix: "px"
-                )
-            }
-
-            InspectorSection("Layout") {
-                HStack(spacing: DesignerTokens.spacingM) {
-                    precisionField("X", value: $document.arrowX, suffix: "px")
-                    precisionField("Y", value: $document.arrowY, suffix: "px")
-                }
-                HStack(spacing: DesignerTokens.spacingM) {
-                    precisionField("W", value: $document.arrowCanvasWidth, suffix: "px")
-                    precisionField("H", value: $document.arrowCanvasHeight, suffix: "px")
-                }
-            }
         }
     }
 
@@ -1594,25 +1446,14 @@ struct DesignerView: View {
     }
 
     private func performInspectorMutation(_ actionName: String, _ mutation: () -> Void) {
-        let snapshot = document.configuration
-        mutation()
-        guard document.configuration != snapshot else { return }
-        registerUndo(snapshot, actionName: actionName)
+        mutations.perform(actionName, mutation)
     }
 
     private func undoableDocumentBinding<Value: Equatable>(
         _ keyPath: ReferenceWritableKeyPath<DesignDocument, Value>,
         actionName: String
     ) -> Binding<Value> {
-        Binding(
-            get: { document[keyPath: keyPath] },
-            set: { newValue in
-                guard document[keyPath: keyPath] != newValue else { return }
-                performInspectorMutation(actionName) {
-                    document[keyPath: keyPath] = newValue
-                }
-            }
-        )
+        mutations.binding(keyPath, actionName: actionName)
     }
 
     private var finderBackgroundFillsBinding: Binding<PaintStack> {
@@ -1627,7 +1468,7 @@ struct DesignerView: View {
         Binding(
             get: {
                 guard let item = document.items.first(where: { $0.id == id }) else { return .empty }
-                return item.fills ?? item.legacyFills ?? .empty
+                return item.fills ?? item.defaultFills ?? .empty
             },
             set: { fills in
                 guard let index = document.items.firstIndex(where: { $0.id == id }),
@@ -1853,26 +1694,14 @@ struct DesignerView: View {
     }
 
     private var selectionCount: Int {
-        document.selectedItemIDs.count + (selectedArtwork == .arrow ? 1 : 0)
+        document.selectedItemIDs.count
     }
 
     private func itemBinding(for id: UUID) -> Binding<CanvasItem> {
-        var fallback = CanvasItem(kind: .file, label: "", x: 0, y: 0)
-        fallback.id = id
-        return Binding(
-            get: { document.items.first(where: { $0.id == id }) ?? fallback },
-            set: { newValue in
-                guard let index = document.items.firstIndex(where: { $0.id == id }),
-                      document.items[index] != newValue else { return }
-                performInspectorMutation("Edit Layer") {
-                    document.items[index] = newValue
-                }
-            }
-        )
+        mutations.itemBinding(id: id)
     }
 
     private func selectCanvasItem(_ id: UUID, extending: Bool) {
-        arrowResizeArmed = false
         let wasSoleSelection = document.selectedItemIDs == [id]
         selectItem(id, extending: extending)
         resizeHandleItemID = !extending && wasSoleSelection ? id : nil
@@ -1894,7 +1723,7 @@ struct DesignerView: View {
 
     private func alignSelection(_ action: AlignmentAction) {
         struct Element {
-            let index: Int?
+            let index: Int
             var x: Double
             var y: Double
             let width: Double
@@ -1914,20 +1743,12 @@ struct DesignerView: View {
                 height: item.kind.isArtwork ? height : height + document.textSize + 34
             )
         }
-        if selectedArtwork == .arrow {
-            elements.append(Element(index: nil, x: document.arrowX, y: document.arrowY, width: document.arrowCanvasWidth, height: document.arrowCanvasHeight))
-        }
         guard !elements.isEmpty else { return }
         let snapshot = document.configuration
 
         func apply(_ element: Element) {
-            if let index = element.index {
-                document.items[index].x = element.x
-                document.items[index].y = element.y
-            } else {
-                document.arrowX = element.x
-                document.arrowY = element.y
-            }
+            document.items[element.index].x = element.x
+            document.items[element.index].y = element.y
         }
 
         switch action {
@@ -1971,13 +1792,11 @@ struct DesignerView: View {
         NSApp.keyWindow?.makeFirstResponder(nil)
         document.selectedItemIDs.removeAll()
         resizeHandleItemID = nil
-        arrowResizeArmed = false
         selectedArtwork = nil
     }
 
     private func registerUndo(_ snapshot: DesignConfiguration, actionName: String) {
-        guard let undoManager else { return }
-        registerDocumentUndo(undoManager, document: document, snapshot: snapshot, actionName: actionName)
+        mutations.register(snapshot: snapshot, actionName: actionName)
     }
 
     private func chooseApplicationSource() {
@@ -2123,138 +1942,17 @@ struct DesignerView: View {
         }
     }
 
-    private func useFinderBackgroundDesktopImage() {
-        guard let screen = NSScreen.main,
-              let url = NSWorkspace.shared.desktopImageURL(for: screen) else {
-            statusMessage = "The current desktop image is unavailable."
-            return
-        }
-        let snapshot = document.configuration
-        Task { @MainActor in
-            do {
-                finderBackgroundImage = try await IconArtworkLoader.assetIcon(at: url)
-                document.finderBackgroundAssetPath = url.path
-                document.finderBackgroundSource = .desktop
-                registerUndo(snapshot, actionName: "Use Desktop Image")
-            } catch {
-                statusMessage = "The desktop image could not be loaded: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func chooseFinderBackgroundImage() {
-        guard let url = runBackgroundPanel(message: "Choose background artwork. It will be cropped to fill the Finder window.") else { return }
-        applyFinderBackgroundImage(at: url)
-    }
-
-    private func prepareWorkspaceWebURL() {
-        guard document.workspaceArtboardSource == .web else {
-            workspaceWebURL = nil
-            workspaceWebLoading = false
-            return
-        }
-
-        let normalized = WorkspaceWebURL.normalize(document.workspaceArtboardWebURL)
-        if normalized != document.workspaceArtboardWebURL {
-            document.workspaceArtboardWebURL = normalized
-        }
-        guard !normalized.isEmpty else {
-            workspaceWebURL = nil
-            workspaceWebLoading = false
-            return
-        }
-        guard let url = WorkspaceWebURL.url(fromNormalized: normalized) else {
-            workspaceWebURL = nil
-            workspaceWebLoading = false
-            reportWorkspaceWebFailure("Enter a valid URL, such as https://example.com.")
-            return
-        }
-        guard workspaceWebURL != url else { return }
-        workspaceWebURL = url
-    }
-
     private func reportWorkspaceWebFailure(_ error: Error) {
         let cocoaError = error as NSError
         guard !(cocoaError.domain == NSURLErrorDomain && cocoaError.code == NSURLErrorCancelled) else { return }
-        reportWorkspaceWebFailure("Check the URL and your connection, then try again. \(error.localizedDescription)")
-    }
-
-    private func reportWorkspaceWebFailure(_ message: String) {
-        workspaceWebURL = nil
         workspaceWebLoading = false
         workspaceArtboardControlsPresented = true
-        workspaceWebFailure = message
+        workspaceWebFailure = "Check the URL and your connection, then try again. \(error.localizedDescription)"
     }
 
     private func finishWorkspaceWebFailure() {
         workspaceWebFailure = nil
         workspaceArtboardControlsPresented = true
-        DispatchQueue.main.async {
-            workspaceURLFocusRequested = true
-        }
-    }
-
-    private func useWorkspaceDesktopImage() {
-        guard let screen = NSScreen.main,
-              let url = NSWorkspace.shared.desktopImageURL(for: screen) else {
-            statusMessage = "The current desktop image is unavailable."
-            return
-        }
-        applyWorkspaceArtboardImage(at: url, source: .desktop, actionName: "Use Workspace Desktop Image")
-    }
-
-    private func chooseWorkspaceArtboardImage() {
-        guard let url = runBackgroundPanel(message: "Choose SVG or image artwork for the editor workspace.") else { return }
-        applyWorkspaceArtboardImage(at: url)
-    }
-
-    private func addSavedWorkspaceArtboard() {
-        guard let url = runBackgroundPanel(message: "Choose an image to save as a workspace artboard.") else { return }
-        WorkspaceArtboardLibrary.shared.add(url.path)
-        applyWorkspaceArtboardImage(at: url)
-    }
-
-    private func runBackgroundPanel(message: String) -> URL? {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["svg", "pdf", "png", "tiff", "tif", "jpg", "jpeg"]
-            .compactMap { UTType(filenameExtension: $0) }
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.message = message
-        guard panel.runModal() == .OK else { return nil }
-        return panel.url
-    }
-
-    private func applyFinderBackgroundImage(at url: URL) {
-        let snapshot = document.configuration
-        Task { @MainActor in
-            do {
-                finderBackgroundImage = try await IconArtworkLoader.assetIcon(at: url)
-                document.finderBackgroundAssetPath = url.path
-                document.finderBackgroundSource = .image
-                registerUndo(snapshot, actionName: "Change Finder Background")
-            } catch {
-                statusMessage = "The Finder background could not be loaded: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func applyWorkspaceArtboardImage(
-        at url: URL,
-        source: WorkspaceArtboardSource = .image,
-        actionName: String = "Change Workspace Artboard"
-    ) {
-        let snapshot = document.configuration
-        Task { @MainActor in
-            do {
-                workspaceArtboardImage = try await IconArtworkLoader.assetIcon(at: url)
-                document.workspaceArtboardAssetPath = url.path
-                document.workspaceArtboardSource = source
-                registerUndo(snapshot, actionName: actionName)
-            } catch {
-                statusMessage = "The workspace artboard could not be loaded: \(error.localizedDescription)"
-            }
-        }
     }
 
     private func chooseContentItem(_ kind: CanvasItemKind, at position: CGPoint? = nil) {
@@ -2313,17 +2011,6 @@ struct DesignerView: View {
     }
 
     private func restoreArtwork() {
-        if let path = document.finderBackgroundAssetPath {
-            Task { @MainActor in
-                finderBackgroundImage = try? await IconArtworkLoader.assetIcon(at: URL(fileURLWithPath: path))
-            }
-        }
-        if let path = document.workspaceArtboardAssetPath {
-            Task { @MainActor in
-                workspaceArtboardImage = try? await IconArtworkLoader.assetIcon(at: URL(fileURLWithPath: path))
-            }
-        }
-
         restoreVolumeIcon(at: document.customVolumeIconPath)
 
         document.refreshEstimatedImageSize()
@@ -2411,81 +2098,6 @@ struct DesignerView: View {
         )
     }
 
-    private func arrowResizeGesture(handle: ResizeHandle, scale: CGFloat) -> AnyGesture<DragGesture.Value> {
-        AnyGesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { value in
-                    if resizeOrigin == nil {
-                        resizeOrigin = ResizeOrigin(
-                            x: document.arrowX,
-                            y: document.arrowY,
-                            width: document.arrowCanvasWidth,
-                            height: document.arrowCanvasHeight
-                        )
-                        dragSnapshot = document.configuration
-                    }
-                    guard let origin = resizeOrigin else { return }
-                    let adjustedScale = max(scale, 0.01)
-                    let dx = value.translation.width / adjustedScale
-                    let dy = value.translation.height / adjustedScale
-                    var left = origin.x - origin.width / 2
-                    var right = origin.x + origin.width / 2
-                    var top = origin.y - origin.height / 2
-                    var bottom = origin.y + origin.height / 2
-                    switch handle {
-                    case .topLeft: left += dx; top += dy
-                    case .top: top += dy
-                    case .topRight: right += dx; top += dy
-                    case .right: right += dx
-                    case .bottomRight: right += dx; bottom += dy
-                    case .bottom: bottom += dy
-                    case .bottomLeft: left += dx; bottom += dy
-                    case .left: left += dx
-                    }
-                    if right - left < 24 {
-                        if [.topLeft, .left, .bottomLeft].contains(handle) { left = right - 24 } else { right = left + 24 }
-                    }
-                    if bottom - top < 24 {
-                        if [.topLeft, .top, .topRight].contains(handle) { top = bottom - 24 } else { bottom = top + 24 }
-                    }
-                    document.arrowCanvasWidth = snappedCanvasValue(right - left)
-                    document.arrowCanvasHeight = snappedCanvasValue(bottom - top)
-                    document.arrowX = snappedCanvasValue((left + right) / 2)
-                    document.arrowY = snappedCanvasValue((top + bottom) / 2)
-                }
-                .onEnded { _ in
-                    resizeOrigin = nil
-                    if let snapshot = dragSnapshot { registerUndo(snapshot, actionName: "Resize Arrow") }
-                    dragSnapshot = nil
-                }
-        )
-    }
-
-    private func arrowDragGesture(scale: CGFloat) -> AnyGesture<DragGesture.Value> {
-        AnyGesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { value in
-                    selectedArtwork = .arrow
-                    document.selectedItemIDs.removeAll()
-                    if arrowDragOrigin == nil {
-                        arrowDragOrigin = CGPoint(x: document.arrowX, y: document.arrowY)
-                        dragSnapshot = document.configuration
-                    }
-                    guard let origin = arrowDragOrigin else { return }
-                    let adjustedScale = max(scale, 0.01)
-                    document.arrowX = snappedCanvasValue(min(640, max(20, origin.x + value.translation.width / adjustedScale)))
-                    document.arrowY = snappedCanvasValue(min(380, max(20, origin.y + value.translation.height / adjustedScale)))
-                }
-                .onEnded { _ in
-                    arrowDragOrigin = nil
-                    if let snapshot = dragSnapshot {
-                        registerUndo(snapshot, actionName: "Move Arrow")
-                    }
-                    dragSnapshot = nil
-                }
-        )
-    }
-
     private func dragGesture(for item: CanvasItem, scale: CGFloat) -> AnyGesture<DragGesture.Value> {
         AnyGesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
@@ -2563,8 +2175,8 @@ struct DesignerView: View {
 
     private func insertItem(_ newItem: CanvasItem) {
         var item = newItem
-        item.initializeLegacyFillsIfNeeded()
-        let role = LegacyDesignMigration.layerRole(for: item.kind)
+        item.initializeDefaultFillsIfNeeded()
+        let role = item.kind.layerRole
         let insertion = document.insertionPointForNewLayer(role: role)
         document.items.append(item)
         var tree = document.layerTree
@@ -2590,7 +2202,7 @@ struct DesignerView: View {
             geometry: geometry,
             fills: PaintStack.solid(hex: document.accentHex)
         )
-        item.initializeLegacyFillsIfNeeded()
+        item.initializeDefaultFillsIfNeeded()
         insertItem(item)
         selectedArtwork = nil
         registerUndo(snapshot, actionName: "Add \(option.title)")
@@ -2661,7 +2273,7 @@ struct DesignerView: View {
             item.height = 100
             item.labelBackdropHex = document.accentHex
         }
-        item.initializeLegacyFillsIfNeeded()
+        item.initializeDefaultFillsIfNeeded()
         insertItem(item)
         selectedArtwork = nil
         registerUndo(snapshot, actionName: "Add Item")

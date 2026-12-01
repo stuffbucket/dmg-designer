@@ -83,26 +83,6 @@ enum BackgroundStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum ArrowStyle: String, Codable, CaseIterable, Identifiable, Sendable {
-    case curved
-    case straight
-    case elbow
-    case handDrawn
-    case none
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .curved: "Arc"
-        case .straight: "Straight"
-        case .elbow: "Elbow"
-        case .handDrawn: "Swoosh"
-        case .none: "None"
-        }
-    }
-}
-
 enum LabelBackdropStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     case none
     case pill
@@ -295,6 +275,9 @@ enum CanvasItemKind: String, Codable, Sendable {
         default: false
         }
     }
+
+    /// The layer-tree band this kind belongs to.
+    var layerRole: LayerRole { isArtwork ? .artwork : .finderItem }
 }
 
 struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
@@ -325,22 +308,21 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
     var blendMode: LayerBlendMode = .normal
     var cornerRadius: Double = 0
     var rotation: Double = 0
-    var zIndex: Double = 0
     var isInstallInstruction: Bool = false
-    /// Schema 6. Vector geometry for `.path` layers; nil for legacy layers.
+    /// Vector geometry for `.path` layers (and the ellipse/rectangle choice for shapes).
     var geometry: VectorGeometry? = nil
-    /// Schema 6. Back-to-front fill paints; nil until initialized from legacy fields (or unsupported).
+    /// Back-to-front fill paints; nil for Finder-managed items and layers without paintable content.
     var fills: PaintStack? = nil
-    /// Schema 6. Stroke paints and outline settings for vector layers.
+    /// Stroke paints and outline settings for vector layers.
     var stroke: StrokeSettings? = nil
-    /// Schema 6. Marks layers that templates treat specially, such as the install arrow.
+    /// Marks layers that templates treat specially, such as the install arrow.
     var templateRole: LayerTemplateRole? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, label, x, y, sourcePath, customIconPath, imageScaleMode
         case labelTextHex, labelTextColorIsAutomatic, labelBackdrop, labelBackdropHex, fontFamily, fontWeight
         case fontSize, lineSpacing, letterSpacing, textAlignment, symbolName, width, height
-        case opacity, isVisible, blendMode, cornerRadius, rotation, zIndex, isInstallInstruction
+        case opacity, isVisible, blendMode, cornerRadius, rotation, isInstallInstruction
         case geometry, fills, stroke, templateRole
     }
 
@@ -371,7 +353,6 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         blendMode: LayerBlendMode = .normal,
         cornerRadius: Double = 0,
         rotation: Double = 0,
-        zIndex: Double = 0,
         isInstallInstruction: Bool = false,
         geometry: VectorGeometry? = nil,
         fills: PaintStack? = nil,
@@ -404,7 +385,6 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         self.blendMode = blendMode
         self.cornerRadius = cornerRadius
         self.rotation = rotation
-        self.zIndex = zIndex
         self.isInstallInstruction = isInstallInstruction
         self.geometry = geometry
         self.fills = fills
@@ -441,7 +421,6 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         blendMode = try values.decodeIfPresent(LayerBlendMode.self, forKey: .blendMode) ?? .normal
         cornerRadius = try values.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 0
         rotation = try values.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
-        zIndex = try values.decodeIfPresent(Double.self, forKey: .zIndex) ?? 0
         isInstallInstruction = try values.decodeIfPresent(Bool.self, forKey: .isInstallInstruction) ?? false
         geometry = try values.decodeIfPresent(VectorGeometry.self, forKey: .geometry)
         fills = try values.decodeIfPresent(PaintStack.self, forKey: .fills)
@@ -449,10 +428,10 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         templateRole = try values.decodeIfPresent(LayerTemplateRole.self, forKey: .templateRole)
     }
 
-    /// Fills a pre-schema-6 layer would have had, derived only from legacy fields with IDs derived
-    /// from the item ID so repeated migration is byte-for-byte stable. Finder-managed items and image
-    /// layers (whose artwork still lives in `customIconPath`) get none.
-    var legacyFills: PaintStack? {
+    /// Default fills for a newly created layer, derived from its seed color fields with IDs derived
+    /// from the item ID so repeated initialization is stable. Finder-managed items and image layers
+    /// without artwork get none.
+    var defaultFills: PaintStack? {
         let paintID = PaintIdentity.derivedID(from: id, component: "fill.0")
         switch kind {
         case .text, .symbol:
@@ -480,12 +459,10 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
-    /// Idempotently fills in schema-6 fields a legacy item lacks. Existing values always win.
-    mutating func initializeLegacyFillsIfNeeded() {
-        if templateRole == nil {
-            templateRole = LegacyDesignMigration.templateRole(isInstallInstruction: isInstallInstruction)
-        }
-        if fills == nil { fills = legacyFills }
+    /// Idempotently fills in default paints and the install-instruction role. Existing values win.
+    mutating func initializeDefaultFillsIfNeeded() {
+        if templateRole == nil, isInstallInstruction { templateRole = .installInstruction }
+        if fills == nil { fills = defaultFills }
     }
 
     var systemImage: String {
@@ -512,7 +489,15 @@ struct DesignTemplate: Identifiable, Sendable {
     let style: BackgroundStyle
     let volumeName: String
     let accentHex: String
+    /// Complete template content, including the install Arrow path layer.
     let items: [CanvasItem]
+    /// Layer order over `items`, front-to-back, with the Finder Background pinned last.
+    let layerTree: LayerTree
+
+    /// The template's Finder background: its generated artwork plus grain for every style but Minimal.
+    var finderBackgroundFills: PaintStack {
+        DesignDocument.templateFinderBackgroundFills(style: style, accentHex: accentHex)
+    }
 }
 
 @Observable
@@ -521,48 +506,26 @@ final class DesignDocument {
     var projectName: String
     var isEdited: Bool
     var volumeName: String
+    /// Template identity; the generated Finder template paint and contrast fallbacks read it.
     var style: BackgroundStyle
     var accentHex: String
     var canvasWidth: Double
     var canvasHeight: Double
     var iconSize: Double
     var textSize: Double
-    var showGrain: Bool
     var showInstruction: Bool
     var finderBackgroundVisible: Bool
     var finderBackgroundOpacity: Double
-    var arrowVisible: Bool
-    var arrowOpacity: Double
-    var arrowBlendMode: LayerBlendMode
-    var arrowStyle: ArrowStyle
-    var arrowColorHex: String
-    var arrowWidth: Double
-    var arrowX: Double
-    var arrowY: Double
-    var arrowCanvasWidth: Double
-    var arrowCanvasHeight: Double
-    var finderBackgroundAssetPath: String?
-    var finderBackgroundScaleMode: ImageScaleMode
-    var finderBackgroundSource: FinderBackgroundSource
-    var finderBackgroundColorHex: String
-    var finderBackgroundGradientID: String
-    var finderBackgroundWebURL: String
     var finderPreviewAppearance: PreviewAppearance
-    /// Editor-only workspace styling; never included in the rendered Finder background or DMG.
-    var workspaceArtboardSource: WorkspaceArtboardSource
-    var workspaceArtboardColorHex: String
-    var workspaceArtboardGradientID: String
-    var workspaceArtboardAssetPath: String?
-    var workspaceArtboardScaleMode: ImageScaleMode
-    var workspaceArtboardWebURL: String
+    /// Editor-only workspace appearance; never included in the rendered Finder background or DMG.
     var workspaceArtboardAppearance: PreviewAppearance
     var workspaceGridVisible: Bool
     var items: [CanvasItem]
-    /// Schema 6 hierarchy over `items` (plus groups and the pinned Finder Background), front-to-back.
+    /// Hierarchy over `items` (plus groups and the pinned Finder Background), front-to-back.
     var layerTree: LayerTree
-    /// Schema 6 paints for the Finder background, derived from the legacy source fields until the UI edits them directly.
+    /// Back-to-front paints for the exported Finder background.
     var finderBackgroundFills: PaintStack
-    /// Schema 6 editor-only workspace paints; never exported.
+    /// Editor-only workspace paints; never exported.
     var workspaceArtboardFills: PaintStack
     /// Runtime selection across layers, groups, and the Finder Background.
     var selectedLayerIDs: Set<UUID>
@@ -627,13 +590,6 @@ final class DesignDocument {
                 issues.append("Show the application layer and its parent groups before exporting.")
             }
         }
-        if let path = finderBackgroundAssetPath,
-           !FileManager.default.fileExists(atPath: path) {
-            issues.append("Replace or remove the missing Finder background asset.")
-        }
-        if finderBackgroundSource == .web {
-            issues.append("Choose a template, color, gradient, or image Finder background; web backgrounds cannot currently be captured for export.")
-        }
         if volumeIconTreatment == .custom,
            !(customVolumeIconPath.map { $0.lowercased().hasSuffix(".icns") && FileManager.default.fileExists(atPath: $0) } ?? false) {
             issues.append("Select an existing ICNS file for the custom volume icon.")
@@ -649,15 +605,18 @@ final class DesignDocument {
             issues.append("Replace or remove missing files and folders included in the DMG.")
         }
 
-        if !PaintOwner.finderBackground.capabilities
-            .exportBlockingIssues(fill: finderBackgroundFills)
-            .isEmpty {
+        if finderBackgroundVisible, finderBackgroundFills.containsVisibleWebPage {
+            issues.append("Choose a template, color, gradient, or image Finder background; web backgrounds cannot currently be captured for export.")
+        } else if finderBackgroundVisible,
+                  !PaintOwner.finderBackground.capabilities
+                    .exportBlockingIssues(fill: finderBackgroundFills)
+                    .isEmpty {
             issues.append("Replace or hide unsupported or missing Finder background fills before exporting.")
         }
         for item in items where item.isVisible && item.kind.isArtwork {
             let isClosed = item.geometry?.isClosed ?? (item.kind != .path)
             let owner = PaintOwner(canvasItemKind: item.kind, isClosedGeometry: isClosed)
-            let fill = item.fills ?? item.legacyFills ?? .empty
+            let fill = item.fills ?? .empty
             if !owner.capabilities.exportBlockingIssues(fill: fill, stroke: item.stroke?.paints).isEmpty {
                 issues.append("Replace or hide unsupported or missing paints on ‘\(item.label)’ before exporting.")
             }
@@ -703,58 +662,16 @@ final class DesignDocument {
         canvasHeight = 400
         iconSize = 112
         textSize = 15
-        showGrain = template.style != .minimal
         showInstruction = true
         finderBackgroundVisible = true
         finderBackgroundOpacity = 1
-        arrowVisible = true
-        arrowOpacity = 1
-        arrowBlendMode = .normal
-        arrowStyle = .curved
-        arrowColorHex = template.style == .glass || template.style == .aurora ? "FFFFFF" : "1F2024"
-        arrowWidth = 2.5
-        let appPosition = template.items.first(where: { $0.kind == .application })
-        let applicationsPosition = template.items.first(where: { $0.kind == .applicationsLink })
-        arrowX = ((appPosition?.x ?? 220) + (applicationsPosition?.x ?? 440)) / 2
-        arrowY = min(appPosition?.y ?? 220, applicationsPosition?.y ?? 220) - 6
-        arrowCanvasWidth = max(42, (applicationsPosition?.x ?? 440) - (appPosition?.x ?? 220) - 132)
-        arrowCanvasHeight = 44
-        finderBackgroundAssetPath = nil
-        finderBackgroundScaleMode = .fill
-        finderBackgroundSource = .template
-        finderBackgroundColorHex = "F2F1EE"
-        finderBackgroundGradientID = ArtboardGradient.defaultID
-        finderBackgroundWebURL = ""
         finderPreviewAppearance = .system
-        workspaceArtboardSource = .color
-        workspaceArtboardColorHex = "404040"
-        workspaceArtboardGradientID = ArtboardGradient.defaultID
-        workspaceArtboardAssetPath = nil
-        workspaceArtboardScaleMode = .fill
-        workspaceArtboardWebURL = ""
         workspaceArtboardAppearance = .system
         workspaceGridVisible = false
         items = template.items
-        layerTree = LayerTree()
-        finderBackgroundFills = Self.legacyFinderBackgroundFills(
-            source: .template,
-            style: template.style,
-            accentHex: template.accentHex,
-            colorHex: "F2F1EE",
-            gradientID: ArtboardGradient.defaultID,
-            assetPath: nil,
-            scaleMode: .fill,
-            webURL: "",
-            showGrain: template.style != .minimal
-        )
-        workspaceArtboardFills = Self.legacyWorkspaceArtboardFills(
-            source: .color,
-            colorHex: "404040",
-            gradientID: ArtboardGradient.defaultID,
-            assetPath: nil,
-            scaleMode: .fill,
-            webURL: ""
-        )
+        layerTree = template.layerTree
+        finderBackgroundFills = template.finderBackgroundFills
+        workspaceArtboardFills = Self.defaultWorkspaceArtboardFills
         selectedLayerIDs = Set(template.items.first.map { [$0.id] } ?? [])
         sourceAppPath = nil
         sourceAppIsSigned = nil
@@ -768,58 +685,56 @@ final class DesignDocument {
         volumeIconTreatment = .systemDisk
         customVolumeIconPath = nil
         estimatedImageSizeBytes = nil
+        for index in items.indices { items[index].initializeDefaultFillsIfNeeded() }
         synchronizeApplicationItem()
-        migrateLegacyLayerModel(materializeInstallArrow: true)
-        // New documents use the explicit editor order requested by the layer model: Finder-managed
-        // contents first, then the Arrow path, then other flattened artwork, with Background pinned last.
-        let finderItemIDs = items.filter { !$0.kind.isArtwork }.map(\.id)
-        let arrowIDs = items.filter { $0.templateRole == .installArrow }.map(\.id)
-        let otherArtworkIDs = items.filter { $0.kind.isArtwork && $0.templateRole != .installArrow }.map(\.id)
-        layerTree = LayerTree(finderItemIDs: finderItemIDs, artworkIDs: arrowIDs + otherArtworkIDs)
         normalizeLayerTree()
     }
 
+    /// Restyles the document from a template: Finder items and template-role layers (the install
+    /// Arrow and instruction) move to the template's placement, missing template layers are added,
+    /// and the Finder background is replaced. Other user layers are left alone.
     func applyTemplate(_ template: DesignTemplate) {
         name = template.name
         style = template.style
         accentHex = template.accentHex
-        showGrain = template.style != .minimal
-        arrowColorHex = template.style == .glass || template.style == .aurora ? "FFFFFF" : "1F2024"
-        finderBackgroundAssetPath = nil
-        finderBackgroundScaleMode = .fill
-        finderBackgroundSource = .template
+        finderBackgroundFills = template.finderBackgroundFills
 
         for templateItem in template.items {
-            if let index = items.firstIndex(where: { $0.kind == templateItem.kind }) {
-                items[index].x = templateItem.x
-                items[index].y = templateItem.y
+            let match: Int?
+            if let role = templateItem.templateRole {
+                match = items.firstIndex(where: { $0.templateRole == role })
+            } else if !templateItem.kind.isArtwork {
+                match = items.firstIndex(where: { $0.kind == templateItem.kind })
             } else {
-                items.append(templateItem)
+                match = items.firstIndex(where: { $0.id == templateItem.id })
+            }
+            guard let index = match else {
+                var added = templateItem
+                added.initializeDefaultFillsIfNeeded()
+                items.append(added)
+                continue
+            }
+            items[index].x = templateItem.x
+            items[index].y = templateItem.y
+            if templateItem.kind == .path, items[index].kind == .path {
+                items[index].width = templateItem.width
+                items[index].height = templateItem.height
+                items[index].geometry = templateItem.geometry
+                items[index].stroke = templateItem.stroke
             }
         }
-        let appPosition = items.first(where: { $0.kind == .application })
-        let applicationsPosition = items.first(where: { $0.kind == .applicationsLink })
-        arrowX = ((appPosition?.x ?? 220) + (applicationsPosition?.x ?? 440)) / 2
-        arrowY = min(appPosition?.y ?? 220, applicationsPosition?.y ?? 220) - 6
-        arrowCanvasWidth = max(42, (applicationsPosition?.x ?? 440) - (appPosition?.x ?? 220) - iconSize - 20)
-        arrowCanvasHeight = 44
-        finderBackgroundFills = legacyFinderBackgroundFillsFromCurrentState()
-        syncInstallArrowItemFromLegacyFields()
-        migrateLegacyLayerModel(materializeInstallArrow: false)
+        normalizeLayerTree()
         selectedLayerIDs = Set(items.first(where: { $0.kind == .application }).map { [$0.id] } ?? [])
         isEdited = true
     }
 
-    /// Throwing form of `restore` for callers that surface newer-schema errors to the user.
+    /// Throwing form of `restore` for callers that surface schema errors to the user.
     func restoreOrThrow(_ configuration: DesignConfiguration, markEdited: Bool = false) throws {
-        try DesignSchema.checkCompatibility(configuration.schemaVersion)
-        restore(configuration, markEdited: markEdited)
+        if let error = restore(configuration, markEdited: markEdited) { throw error }
     }
 
-    /// Loads a configuration. Returns the compatibility error (leaving the document untouched) when the
-    /// schema is newer than this build supports or invalid. Schema 5 and earlier migrate on load:
-    /// the install arrow becomes a path layer, the layer tree is built from `zIndex` order, and
-    /// legacy fills are initialized, all with deterministic IDs.
+    /// Loads a current-schema configuration. Returns the compatibility error (leaving the document
+    /// untouched) for any other schema; older designs are not migrated.
     @discardableResult
     func restore(_ configuration: DesignConfiguration, markEdited: Bool = false) -> DesignSchema.CompatibilityError? {
         do {
@@ -829,7 +744,6 @@ final class DesignDocument {
         } catch {
             return .invalidSchema(configuration.schemaVersion)
         }
-        let needsMigration = DesignSchema.needsMigration(configuration.schemaVersion)
         name = configuration.name
         projectName = configuration.projectName ?? configuration.name
         volumeName = configuration.volumeName
@@ -839,34 +753,10 @@ final class DesignDocument {
         canvasHeight = configuration.canvasHeight
         iconSize = configuration.iconSize
         textSize = configuration.textSize
-        showGrain = configuration.showGrain
         showInstruction = configuration.showInstruction
         finderBackgroundVisible = configuration.backgroundVisible ?? true
         finderBackgroundOpacity = configuration.backgroundOpacity ?? 1
-        arrowVisible = configuration.arrowVisible ?? true
-        arrowOpacity = configuration.arrowOpacity ?? 1
-        arrowBlendMode = configuration.arrowBlendMode ?? .normal
-        arrowStyle = configuration.arrowStyle
-        arrowColorHex = configuration.arrowColorHex
-        arrowWidth = configuration.arrowWidth
-        arrowX = configuration.arrowX
-        arrowY = configuration.arrowY
-        arrowCanvasWidth = configuration.arrowCanvasWidth
-        arrowCanvasHeight = configuration.arrowCanvasHeight
-        // Legacy artboard-named fields described the Finder background. Keep that meaning when loading.
-        finderBackgroundAssetPath = configuration.backgroundAssetPath
-        finderBackgroundScaleMode = configuration.backgroundScaleMode
-        finderBackgroundSource = configuration.artboardSource
-        finderBackgroundColorHex = configuration.artboardColorHex
-        finderBackgroundGradientID = configuration.artboardGradientID ?? ArtboardGradient.defaultID
-        finderBackgroundWebURL = configuration.webBackgroundURL
         finderPreviewAppearance = configuration.previewAppearance
-        workspaceArtboardSource = configuration.workspaceArtboardSource ?? .color
-        workspaceArtboardColorHex = configuration.workspaceArtboardColorHex ?? "404040"
-        workspaceArtboardGradientID = configuration.workspaceArtboardGradientID ?? ArtboardGradient.defaultID
-        workspaceArtboardAssetPath = configuration.workspaceArtboardAssetPath
-        workspaceArtboardScaleMode = configuration.workspaceArtboardScaleMode ?? .fill
-        workspaceArtboardWebURL = configuration.workspaceArtboardWebURL ?? ""
         workspaceArtboardAppearance = configuration.workspaceArtboardAppearance ?? .system
         workspaceGridVisible = configuration.workspaceGridVisible ?? false
         items = configuration.items
@@ -884,29 +774,10 @@ final class DesignDocument {
         customVolumeIconPath = configuration.customVolumeIconPath
         estimatedImageSizeBytes = configuration.estimatedImageSizeBytes
         synchronizeApplicationItem()
-
-        let legacyFinderFills = legacyFinderBackgroundFillsFromCurrentState()
-        let legacyWorkspaceFills = legacyWorkspaceArtboardFillsFromCurrentState()
-        if needsMigration {
-            finderBackgroundFills = legacyFinderFills
-            workspaceArtboardFills = legacyWorkspaceFills
-            migrateLegacyLayerModel(materializeInstallArrow: true)
-        } else {
-            finderBackgroundFills = Self.relinkingLegacyImage(
-                in: configuration.finderBackgroundFills ?? legacyFinderFills,
-                owner: LayerTree.finderBackgroundID,
-                to: finderBackgroundAssetPath
-            )
-            workspaceArtboardFills = Self.relinkingLegacyImage(
-                in: configuration.workspaceArtboardFills ?? legacyWorkspaceFills,
-                owner: Self.workspaceArtboardPaintOwnerID,
-                to: workspaceArtboardAssetPath
-            )
-            for index in items.indices { items[index].initializeLegacyFillsIfNeeded() }
-            layerTree = (configuration.layerTree
-                ?? LegacyDesignMigration.layerTree(items: items, installArrowID: nil))
-                .normalized(layers: layerDescriptors)
-        }
+        finderBackgroundFills = configuration.finderBackgroundFills
+        workspaceArtboardFills = configuration.workspaceArtboardFills ?? Self.defaultWorkspaceArtboardFills
+        for index in items.indices { items[index].initializeDefaultFillsIfNeeded() }
+        layerTree = configuration.layerTree.normalized(layers: layerDescriptors)
         selectedLayerIDs = selectedLayerIDs.intersection(Set(layerTree.nodeIDsInOrder))
         isEdited = markEdited
         return nil
@@ -916,16 +787,16 @@ final class DesignDocument {
 
     /// Pinned owner ID for workspace artboard paint identities.
     static let workspaceArtboardPaintOwnerID = UUID(uuidString: "D35160F0-0000-4000-8000-000000000005")!
-    /// Opacity of the legacy grain overlay, now an explicit grain paint.
-    private static let legacyGrainOpacity = 0.15
+    /// Opacity of the template grain paint layered over generated Finder artwork.
+    static let templateGrainOpacity = 0.15
 
     private var layerDescriptors: [(id: UUID, role: LayerRole)] {
-        items.map { ($0.id, LegacyDesignMigration.layerRole(for: $0.kind)) }
+        items.map { ($0.id, $0.kind.layerRole) }
     }
 
     /// Role map for the current items, for `LayerTree` mutations and validation.
     var layerRoles: LayerRoleMap {
-        LegacyDesignMigration.layerRoles(items: items, installArrowID: nil)
+        LayerRoleMap(items.map { ($0.id, $0.kind.layerRole) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Repairs `layerTree` after items were added or removed outside tree-aware code.
@@ -933,171 +804,28 @@ final class DesignDocument {
         layerTree = layerTree.normalized(layers: layerDescriptors)
     }
 
-    private var legacyInstallArrow: LegacyDesignMigration.LegacyArrow {
-        LegacyDesignMigration.LegacyArrow(
-            style: arrowStyle,
-            colorHex: arrowColorHex,
-            width: arrowWidth,
-            centerX: arrowX,
-            centerY: arrowY,
-            canvasWidth: arrowCanvasWidth,
-            canvasHeight: arrowCanvasHeight,
-            opacity: arrowOpacity,
-            blendMode: arrowBlendMode,
-            isVisible: arrowVisible
-        )
-    }
-
-    private static func canvasItem(from layer: LegacyDesignMigration.MigratedPathLayer) -> CanvasItem {
-        CanvasItem(
-            id: layer.id,
-            kind: .path,
-            label: layer.label,
-            x: layer.x,
-            y: layer.y,
-            width: layer.width,
-            height: layer.height,
-            opacity: layer.opacity,
-            isVisible: layer.isVisible,
-            blendMode: layer.blendMode,
-            geometry: layer.geometry,
-            stroke: layer.stroke,
-            templateRole: layer.templateRole
-        )
-    }
-
-    /// Optionally materializes the legacy install arrow as a path item, initializes legacy fills and
-    /// template roles, and rebuilds the tree from legacy order. Idempotent for the arrow.
-    private func migrateLegacyLayerModel(materializeInstallArrow: Bool) {
-        if materializeInstallArrow,
-           !items.contains(where: { $0.id == LegacyDesignMigration.installArrowLayerID }) {
-            items.append(Self.canvasItem(from: LegacyDesignMigration.migrateArrow(legacyInstallArrow)))
-        }
-        for index in items.indices { items[index].initializeLegacyFillsIfNeeded() }
-        layerTree = LegacyDesignMigration.layerTree(items: items).normalized(layers: layerDescriptors)
-    }
-
-    /// Re-derives the existing install arrow path from the legacy arrow fields (template switches
-    /// reset them), keeping its identity and template role.
-    private func syncInstallArrowItemFromLegacyFields() {
-        guard let index = items.firstIndex(where: { $0.id == LegacyDesignMigration.installArrowLayerID }) else { return }
-        let layer = LegacyDesignMigration.migrateArrow(legacyInstallArrow)
-        items[index].x = layer.x
-        items[index].y = layer.y
-        items[index].width = layer.width
-        items[index].height = layer.height
-        items[index].geometry = layer.geometry
-        items[index].stroke = layer.stroke
-        items[index].opacity = layer.opacity
-        items[index].blendMode = layer.blendMode
-        items[index].isVisible = layer.isVisible
-        items[index].templateRole = layer.templateRole
-    }
-
-    private func legacyFinderBackgroundFillsFromCurrentState() -> PaintStack {
-        Self.legacyFinderBackgroundFills(
-            source: finderBackgroundSource,
-            style: style,
-            accentHex: accentHex,
-            colorHex: finderBackgroundColorHex,
-            gradientID: finderBackgroundGradientID,
-            assetPath: finderBackgroundAssetPath,
-            scaleMode: finderBackgroundScaleMode,
-            webURL: finderBackgroundWebURL,
-            showGrain: showGrain
-        )
-    }
-
-    private func legacyWorkspaceArtboardFillsFromCurrentState() -> PaintStack {
-        Self.legacyWorkspaceArtboardFills(
-            source: workspaceArtboardSource,
-            colorHex: workspaceArtboardColorHex,
-            gradientID: workspaceArtboardGradientID,
-            assetPath: workspaceArtboardAssetPath,
-            scaleMode: workspaceArtboardScaleMode,
-            webURL: workspaceArtboardWebURL
-        )
-    }
-
-    /// The Finder background as paints, back-to-front, with deterministic IDs. The legacy grain
-    /// overlay becomes an explicit grain paint above the base.
-    static func legacyFinderBackgroundFills(
-        source: FinderBackgroundSource,
-        style: BackgroundStyle,
-        accentHex: String,
-        colorHex: String,
-        gradientID: String,
-        assetPath: String?,
-        scaleMode: ImageScaleMode,
-        webURL: String,
-        showGrain: Bool
-    ) -> PaintStack {
+    /// A template's Finder background paints, back-to-front, with deterministic IDs.
+    static func templateFinderBackgroundFills(style: BackgroundStyle, accentHex: String) -> PaintStack {
         let owner = LayerTree.finderBackgroundID
-        let baseID = PaintIdentity.derivedID(from: owner, component: "fill.0")
-        var paints: [Paint]
-        switch source {
-        case .template:
-            paints = [.generated(.finderTemplate(style: style, accentHex: accentHex), id: baseID)]
-        case .color:
-            paints = [.solid(hex: colorHex, id: baseID)]
-        case .gradient:
-            paints = [.generated(.gradientPreset(id: gradientID), id: baseID)]
-        case .image, .desktop:
-            paints = [legacyImagePaint(owner: owner, assetPath: assetPath, scaleMode: scaleMode, colorHex: colorHex)]
-        case .web:
-            paints = [.generated(.webPage(url: webURL), id: baseID)]
-        }
-        if showGrain {
+        var paints: [Paint] = [
+            .generated(
+                .finderTemplate(style: style, accentHex: accentHex),
+                id: PaintIdentity.derivedID(from: owner, component: "fill.0")
+            )
+        ]
+        if style != .minimal {
             paints.append(.generated(
                 .grain(),
                 id: PaintIdentity.derivedID(from: owner, component: "fill.grain"),
-                opacity: legacyGrainOpacity
+                opacity: templateGrainOpacity
             ))
         }
         return PaintStack(paints)
     }
 
-    /// The editor workspace as paints. Never includes grain and never participates in export.
-    static func legacyWorkspaceArtboardFills(
-        source: WorkspaceArtboardSource,
-        colorHex: String,
-        gradientID: String,
-        assetPath: String?,
-        scaleMode: ImageScaleMode,
-        webURL: String
-    ) -> PaintStack {
-        let owner = workspaceArtboardPaintOwnerID
-        let baseID = PaintIdentity.derivedID(from: owner, component: "fill.0")
-        switch source {
-        case .color: return PaintStack([.solid(hex: colorHex, id: baseID)])
-        case .gradient: return PaintStack([.generated(.gradientPreset(id: gradientID), id: baseID)])
-        case .image, .desktop:
-            return PaintStack([legacyImagePaint(owner: owner, assetPath: assetPath, scaleMode: scaleMode, colorHex: colorHex)])
-        case .web: return PaintStack([.generated(.webPage(url: webURL), id: baseID)])
-        }
-    }
-
-    /// An image paint for a legacy image/desktop source, or the flat color the legacy renderer showed
-    /// when no image was loaded.
-    private static func legacyImagePaint(owner: UUID, assetPath: String?, scaleMode: ImageScaleMode, colorHex: String) -> Paint {
-        let paintID = PaintIdentity.derivedID(from: owner, component: "fill.0")
-        guard let assetPath, !assetPath.isEmpty else { return .solid(hex: colorHex, id: paintID) }
-        let asset = PaintAssetReference(assetID: PaintIdentity.derivedID(from: owner, component: "asset.0"), path: assetPath)
-        return .image(ImageAssetPaint(asset: asset, scaleMode: scaleMode), id: paintID)
-    }
-
-    /// Project packages rewrite the legacy asset path on load; keep the migrated image paint pointing
-    /// at the same file. Only paints with the pinned legacy asset ID are touched.
-    private static func relinkingLegacyImage(in stack: PaintStack, owner: UUID, to path: String?) -> PaintStack {
-        guard let path, !path.isEmpty else { return stack }
-        let assetID = PaintIdentity.derivedID(from: owner, component: "asset.0")
-        var result = stack
-        for index in result.paints.indices {
-            guard case .image(var image) = result.paints[index].content, image.asset.assetID == assetID else { continue }
-            image.asset.path = path
-            result.paints[index].content = .image(image)
-        }
-        return result
+    /// The default editor workspace: a flat neutral gray. Never exported.
+    static var defaultWorkspaceArtboardFills: PaintStack {
+        PaintStack([.solid(hex: "404040", id: PaintIdentity.derivedID(from: workspaceArtboardPaintOwnerID, component: "fill.0"))])
     }
 
     /// Keeps the single required application layer aligned with the shared application source.
@@ -1172,25 +900,9 @@ final class DesignDocument {
             canvasHeight: canvasHeight,
             iconSize: iconSize,
             textSize: textSize,
-            showGrain: showGrain,
             showInstruction: showInstruction,
             backgroundVisible: finderBackgroundVisible,
             backgroundOpacity: finderBackgroundOpacity,
-            arrowVisible: arrowVisible,
-            arrowOpacity: arrowOpacity,
-            arrowBlendMode: arrowBlendMode,
-            arrowStyle: arrowStyle,
-            arrowColorHex: arrowColorHex,
-            arrowWidth: arrowWidth,
-            arrowX: arrowX,
-            arrowY: arrowY,
-            arrowCanvasWidth: arrowCanvasWidth,
-            arrowCanvasHeight: arrowCanvasHeight,
-            backgroundAssetPath: finderBackgroundAssetPath,
-            backgroundScaleMode: finderBackgroundScaleMode,
-            artboardSource: finderBackgroundSource,
-            artboardColorHex: finderBackgroundColorHex,
-            webBackgroundURL: finderBackgroundWebURL,
             previewAppearance: finderPreviewAppearance,
             items: items,
             sourceAppPath: sourceAppPath,
@@ -1203,19 +915,47 @@ final class DesignDocument {
             volumeIconTreatment: volumeIconTreatment,
             customVolumeIconPath: customVolumeIconPath,
             estimatedImageSizeBytes: estimatedImageSizeBytes,
-            artboardGradientID: finderBackgroundGradientID,
-            workspaceArtboardSource: workspaceArtboardSource,
-            workspaceArtboardColorHex: workspaceArtboardColorHex,
-            workspaceArtboardGradientID: workspaceArtboardGradientID,
-            workspaceArtboardAssetPath: workspaceArtboardAssetPath,
-            workspaceArtboardScaleMode: workspaceArtboardScaleMode,
-            workspaceArtboardWebURL: workspaceArtboardWebURL,
             workspaceArtboardAppearance: workspaceArtboardAppearance,
             workspaceGridVisible: workspaceGridVisible,
             layerTree: layerTree.normalized(layers: layerDescriptors),
             finderBackgroundFills: finderBackgroundFills,
             workspaceArtboardFills: workspaceArtboardFills
         )
+    }
+}
+
+/// The persisted design schema. Only the current schema loads; older designs are rejected rather
+/// than migrated.
+enum DesignSchema {
+    /// Hierarchical layer tree, vector path layers, and paint stacks.
+    static let currentVersion = 6
+
+    enum CompatibilityError: Error, Equatable, LocalizedError {
+        case newerSchema(found: Int, supported: Int)
+        case olderSchema(found: Int, supported: Int)
+        case invalidSchema(Int)
+
+        var errorDescription: String? {
+            switch self {
+            case .newerSchema(let found, let supported):
+                "This design was saved by a newer version of DMG Studio (schema \(found)); this version supports schema \(supported)."
+            case .olderSchema(let found, let supported):
+                "This design was saved by an older version of DMG Studio (schema \(found)) and can no longer be opened; this version supports schema \(supported) only."
+            case .invalidSchema(let version):
+                "This design has an invalid schema version (\(version))."
+            }
+        }
+    }
+
+    /// Accepts exactly the current schema so nothing is silently dropped or reinterpreted.
+    static func checkCompatibility(_ version: Int) throws {
+        guard version >= 1 else { throw CompatibilityError.invalidSchema(version) }
+        guard version <= currentVersion else {
+            throw CompatibilityError.newerSchema(found: version, supported: currentVersion)
+        }
+        guard version == currentVersion else {
+            throw CompatibilityError.olderSchema(found: version, supported: currentVersion)
+        }
     }
 }
 
@@ -1230,26 +970,9 @@ struct DesignConfiguration: Codable, Equatable, Sendable {
     var canvasHeight: Double
     var iconSize: Double
     var textSize: Double
-    var showGrain: Bool
     var showInstruction: Bool
     var backgroundVisible: Bool? = nil
     var backgroundOpacity: Double? = nil
-    var arrowVisible: Bool? = nil
-    var arrowOpacity: Double? = nil
-    var arrowBlendMode: LayerBlendMode? = nil
-    var arrowStyle: ArrowStyle
-    var arrowColorHex: String
-    var arrowWidth: Double
-    var arrowX: Double
-    var arrowY: Double
-    var arrowCanvasWidth: Double
-    var arrowCanvasHeight: Double
-    var backgroundAssetPath: String?
-    var backgroundScaleMode: ImageScaleMode
-    /// Legacy key name: this is the Finder window background source, not the editor workspace.
-    var artboardSource: FinderBackgroundSource
-    var artboardColorHex: String
-    var webBackgroundURL: String
     var previewAppearance: PreviewAppearance
     var items: [CanvasItem]
     var sourceAppPath: String?
@@ -1262,24 +985,87 @@ struct DesignConfiguration: Codable, Equatable, Sendable {
     var volumeIconTreatment: VolumeIconTreatment? = nil
     var customVolumeIconPath: String? = nil
     var estimatedImageSizeBytes: Int64? = nil
-    /// Legacy key name: the Finder background gradient. Missing in designs saved before gradients.
-    var artboardGradientID: String? = nil
-    /// Editor-only workspace values. Nil restores defaults for older designs.
-    var workspaceArtboardSource: WorkspaceArtboardSource? = nil
-    var workspaceArtboardColorHex: String? = nil
-    var workspaceArtboardGradientID: String? = nil
-    var workspaceArtboardAssetPath: String? = nil
-    var workspaceArtboardScaleMode: ImageScaleMode? = nil
-    var workspaceArtboardWebURL: String? = nil
+    /// Editor-only workspace values.
     var workspaceArtboardAppearance: PreviewAppearance? = nil
-    /// Schema 5. Missing values migrate to an off grid.
     var workspaceGridVisible: Bool? = nil
-    /// Schema 6. Missing in older designs; rebuilt from item order and `zIndex` on load.
-    var layerTree: LayerTree? = nil
-    /// Schema 6. Missing values are derived from the legacy Finder background fields on load.
-    var finderBackgroundFills: PaintStack? = nil
-    /// Schema 6. Missing values are derived from the legacy workspace fields on load.
+    var layerTree: LayerTree
+    var finderBackgroundFills: PaintStack
+    /// Editor-only; omitted from exports that exclude editor assets.
     var workspaceArtboardFills: PaintStack? = nil
+
+    private struct SchemaProbe: Decodable { var schemaVersion: Int }
+
+    /// Decodes a saved design, checking the schema version first so unsupported designs fail with a
+    /// clear compatibility error instead of a missing-key decoding error.
+    static func decode(from data: Data) throws -> DesignConfiguration {
+        let probe = try JSONDecoder().decode(SchemaProbe.self, from: data)
+        try DesignSchema.checkCompatibility(probe.schemaVersion)
+        return try JSONDecoder().decode(DesignConfiguration.self, from: data)
+    }
+}
+
+extension PaintStack {
+    /// A visible, non-transparent live web page paint, which cannot be captured for export.
+    var containsVisibleWebPage: Bool {
+        renderablePaints.contains { paint in
+            if case .generated(let generated) = paint.content { return generated.generator == .webPage }
+            return false
+        }
+    }
+
+    /// Path of the topmost renderable image paint's asset, used for contrast sampling.
+    var topImageAssetPath: String? {
+        for paint in renderablePaints.reversed() {
+            if case .image(let image) = paint.content { return image.asset.path }
+        }
+        return nil
+    }
+}
+
+extension FinderBackgroundContrast {
+    /// Estimates the color under (`x`, `y`) from the topmost renderable base paint. Grain overlays
+    /// are skipped; image and web paints defer to `sampleImage` (for images) or fall through to the
+    /// paint beneath. Returns white, the preview's base, when nothing opaque is found.
+    static func approximateHex(
+        fills: PaintStack,
+        style: BackgroundStyle,
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        sampleImage: (PaintAssetReference) -> String? = { _ in nil }
+    ) -> String {
+        for paint in fills.renderablePaints.reversed() {
+            switch paint.content {
+            case .solid(let solid):
+                if case .literal(let color) = solid.color { return color.hex }
+            case .gradient(let gradient):
+                let amount = min(1, max(0, (x / max(width, 1) + y / max(height, 1)) / 2))
+                return gradient.color(at: amount).hex
+            case .image(let image):
+                if let sampled = sampleImage(image.asset) { return sampled }
+            case .generated(let generated):
+                switch generated.generator {
+                case .finderTemplate:
+                    return approximateHex(
+                        source: .template, style: generated.templateStyle ?? style, colorHex: "FFFFFF",
+                        gradientID: ArtboardGradient.defaultID, x: x, y: y, width: width, height: height
+                    )
+                case .gradientPreset:
+                    return approximateHex(
+                        source: .gradient, style: style, colorHex: "FFFFFF",
+                        gradientID: generated.gradientPresetID ?? ArtboardGradient.defaultID,
+                        x: x, y: y, width: width, height: height
+                    )
+                default:
+                    continue
+                }
+            case .unsupported:
+                continue
+            }
+        }
+        return "FFFFFF"
+    }
 }
 
 extension Color {

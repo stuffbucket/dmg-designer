@@ -130,18 +130,11 @@ struct MiniFinderPreview: View {
                 canvasWidth: 660,
                 canvasHeight: 400,
                 items: template.items,
+                layerTree: template.layerTree,
                 iconSize: 112,
                 textSize: 15,
-                showGrain: template.style != .minimal,
                 showInstruction: true,
-                arrowStyle: .curved,
-                arrowColorHex: template.style == .glass || template.style == .aurora ? "FFFFFF" : "1F2024",
-                arrowWidth: 2.5,
-                arrowX: (template.items[0].x + template.items[1].x) / 2,
-                arrowY: min(template.items[0].y, template.items[1].y) - 6,
-                arrowCanvasWidth: max(42, template.items[1].x - template.items[0].x - 132),
-                arrowCanvasHeight: 44,
-                arrowSelected: false,
+                finderBackgroundFills: template.finderBackgroundFills,
                 selectedItemIDs: []
             )
             .scaleEffect(scale)

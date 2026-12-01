@@ -72,12 +72,12 @@ final class ProjectSession {
                 configuration = try ProjectBridge.load(from: url)
                 openedProjectURL = url.standardizedFileURL
             } else {
-                configuration = try JSONDecoder().decode(DesignConfiguration.self, from: Data(contentsOf: url))
+                configuration = try DesignConfiguration.decode(from: Data(contentsOf: url))
                 openedProjectURL = nil
-                statusMessage = "Imported the legacy JSON design. Save it to create a self-contained .dmgstudio project."
+                statusMessage = "Imported the JSON design. Save it to create a self-contained .dmgstudio project."
             }
             let target = DesignDocument(template: TemplateCatalog.templates[0])
-            target.restore(configuration)
+            try target.restoreOrThrow(configuration)
             target.projectName = configuration.projectName ?? url.deletingPathExtension().lastPathComponent
             target.isEdited = false
             document = target
@@ -547,7 +547,7 @@ private struct ExportHistoryStore {
 }
 
 @MainActor
-private enum FinderBackgroundRenderer {
+enum FinderBackgroundRenderer {
     @MainActor
     static func pngData(for configuration: DesignConfiguration) throws -> Data {
         guard configuration.canvasWidth.isFinite, configuration.canvasWidth > 0,
@@ -570,30 +570,18 @@ private enum FinderBackgroundRenderer {
 private struct FinderBackgroundExportView: View {
     let configuration: DesignConfiguration
 
-    private var backgroundImage: NSImage? {
-        configuration.backgroundAssetPath.flatMap(NSImage.init(contentsOfFile:))
-    }
-
     private var artworkBackToFront: [CanvasItem] {
         let artwork = configuration.items.filter(\.kind.isArtwork)
-        let lookup = Dictionary(uniqueKeysWithValues: artwork.map { ($0.id, $0) })
-        if let layerTree = configuration.layerTree {
-            return layerTree.leavesBackToFront.compactMap { leaf in
-                guard case .layer(let id) = leaf,
-                      let item = lookup[id],
-                      layerTree.isEffectivelyVisible(id, isLayerVisible: { lookup[$0]?.isVisible ?? true }) else {
-                    return nil
-                }
-                return item
+        let lookup = Dictionary(artwork.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let layerTree = configuration.layerTree
+        return layerTree.leavesBackToFront.compactMap { leaf in
+            guard case .layer(let id) = leaf,
+                  let item = lookup[id],
+                  layerTree.isEffectivelyVisible(id, isLayerVisible: { lookup[$0]?.isVisible ?? true }) else {
+                return nil
             }
+            return item
         }
-        return artwork.enumerated()
-            .sorted { lhs, rhs in
-                lhs.element.zIndex == rhs.element.zIndex
-                    ? lhs.offset < rhs.offset
-                    : lhs.element.zIndex < rhs.element.zIndex
-            }
-            .map(\.element)
     }
 
     private var generatedPaintRenderer: GeneratedPaintRenderer {
@@ -610,14 +598,7 @@ private struct FinderBackgroundExportView: View {
                     volumeName: volumeName,
                     canvasWidth: size.width,
                     canvasHeight: size.height,
-                    showGrain: false,
-                    showInstruction: showInstruction,
-                    customImage: nil,
-                    imageScaleMode: .fill,
-                    source: .template,
-                    colorHex: "FFFFFF",
-                    gradientID: ArtboardGradient.defaultID,
-                    webURL: ""
+                    showInstruction: showInstruction
                 )
             )
         }
@@ -628,45 +609,11 @@ private struct FinderBackgroundExportView: View {
             Color.white
 
             if configuration.backgroundVisible ?? true {
-                if let fills = configuration.finderBackgroundFills {
-                    FillStackView(stack: fills)
-                        .environment(\.paintRenderQuality, .final)
-                        .environment(\.generatedPaintRenderer, generatedPaintRenderer.withFallback(.builtIn))
-                        .frame(width: configuration.canvasWidth, height: configuration.canvasHeight)
-                        .opacity(min(1, max(0, configuration.backgroundOpacity ?? 1)))
-                } else {
-                    FinderBackgroundView(
-                        style: configuration.style,
-                        accentHex: configuration.accentHex,
-                        volumeName: configuration.volumeName,
-                        canvasWidth: configuration.canvasWidth,
-                        canvasHeight: configuration.canvasHeight,
-                        showGrain: configuration.showGrain,
-                        showInstruction: configuration.showInstruction,
-                        customImage: backgroundImage,
-                        imageScaleMode: configuration.backgroundScaleMode,
-                        source: configuration.artboardSource,
-                        colorHex: configuration.artboardColorHex,
-                        gradientID: configuration.artboardGradientID ?? ArtboardGradient.defaultID,
-                        webURL: configuration.webBackgroundURL
-                    )
+                FillStackView(stack: configuration.finderBackgroundFills)
+                    .environment(\.paintRenderQuality, .final)
+                    .environment(\.generatedPaintRenderer, generatedPaintRenderer.withFallback(.builtIn))
+                    .frame(width: configuration.canvasWidth, height: configuration.canvasHeight)
                     .opacity(min(1, max(0, configuration.backgroundOpacity ?? 1)))
-                }
-            }
-
-            if !configuration.items.contains(where: { $0.templateRole == .installArrow }),
-               configuration.arrowVisible ?? true,
-               configuration.arrowStyle != .none {
-                InstallArrowView(
-                    style: configuration.arrowStyle,
-                    color: Color(hex: configuration.arrowColorHex),
-                    lineWidth: configuration.arrowWidth
-                )
-                    .padding(8)
-                    .frame(width: configuration.arrowCanvasWidth + 16, height: configuration.arrowCanvasHeight + 16)
-                    .position(x: configuration.arrowX, y: configuration.arrowY)
-                    .opacity(configuration.arrowOpacity ?? 1)
-                    .blendMode((configuration.arrowBlendMode ?? .normal).swiftUIValue)
             }
 
             ForEach(artworkBackToFront) { item in
@@ -697,25 +644,19 @@ private struct FinderBackgroundExportView: View {
 
     private func effectiveBackgroundHex(for item: CanvasItem) -> String {
         guard configuration.backgroundVisible ?? true else { return "FFFFFF" }
-        let backgroundHex: String
-        if configuration.artboardSource == .image || configuration.artboardSource == .desktop,
-           let sampled = backgroundImage?.sampledHex(
-               normalizedX: item.x / max(configuration.canvasWidth, 1),
-               normalizedY: item.y / max(configuration.canvasHeight, 1)
-           ) {
-            backgroundHex = sampled
-        } else {
-            backgroundHex = FinderBackgroundContrast.approximateHex(
-                source: configuration.artboardSource,
-                style: configuration.style,
-                colorHex: configuration.artboardColorHex,
-                gradientID: configuration.artboardGradientID ?? ArtboardGradient.defaultID,
-                x: item.x,
-                y: item.y,
-                width: configuration.canvasWidth,
-                height: configuration.canvasHeight
-            )
-        }
+        let normalizedX = item.x / max(configuration.canvasWidth, 1)
+        let normalizedY = item.y / max(configuration.canvasHeight, 1)
+        let backgroundHex = FinderBackgroundContrast.approximateHex(
+            fills: configuration.finderBackgroundFills,
+            style: configuration.style,
+            x: item.x,
+            y: item.y,
+            width: configuration.canvasWidth,
+            height: configuration.canvasHeight,
+            sampleImage: { asset in
+                NSImage(contentsOfFile: asset.path)?.sampledHex(normalizedX: normalizedX, normalizedY: normalizedY)
+            }
+        )
         return AccessibleContrast.blendedHex(
             foregroundHex: backgroundHex,
             over: "FFFFFF",
@@ -764,25 +705,6 @@ enum ProjectBridge {
             return relative
         }
 
-        if let path = configuration.backgroundAssetPath {
-            configuration.backgroundAssetPath = try embed(
-                path,
-                role: .background,
-                stableID: "background",
-                directory: "Background"
-            )
-        }
-        if includeEditorAssets, let path = configuration.workspaceArtboardAssetPath {
-            configuration.workspaceArtboardAssetPath = try embed(
-                path,
-                role: .workspaceArtboard,
-                stableID: "workspace-artboard",
-                directory: "Editor/WorkspaceArtboard"
-            )
-        } else if !includeEditorAssets {
-            configuration.workspaceArtboardAssetPath = nil
-        }
-
         var itemContentReferences: [UUID: String] = [:]
         var itemIconReferences: [UUID: String] = [:]
         for index in configuration.items.indices {
@@ -816,10 +738,7 @@ enum ProjectBridge {
             }
         }
 
-        if var fills = configuration.finderBackgroundFills {
-            try embedPaintStack(&fills, role: .background, directory: "Paints/FinderBackground")
-            configuration.finderBackgroundFills = fills
-        }
+        try embedPaintStack(&configuration.finderBackgroundFills, role: .background, directory: "Paints/FinderBackground")
         if includeEditorAssets, var fills = configuration.workspaceArtboardFills {
             try embedPaintStack(&fills, role: .workspaceArtboard, directory: "Editor/Paints/Workspace")
             configuration.workspaceArtboardFills = fills
@@ -856,8 +775,7 @@ enum ProjectBridge {
         let itemLookup = Dictionary(uniqueKeysWithValues: sourceConfiguration.items.map { ($0.id, $0) })
         let visibleFinderItems = sourceConfiguration.items.filter { item in
             guard item.isVisible else { return false }
-            guard let tree = sourceConfiguration.layerTree else { return true }
-            return tree.isEffectivelyVisible(item.id, isLayerVisible: { itemLookup[$0]?.isVisible ?? true })
+            return sourceConfiguration.layerTree.isEffectivelyVisible(item.id, isLayerVisible: { itemLookup[$0]?.isVisible ?? true })
         }
         let finderItems: [ProjectManifest.Item] = visibleFinderItems.compactMap { item in
             let source: ProjectManifest.Item.Source
@@ -928,9 +846,7 @@ enum ProjectBridge {
     static func load(from packageURL: URL) throws -> DesignConfiguration {
         let manifest = try ProjectArchive.load(from: packageURL)
         let designData = try JSONEncoder().encode(manifest.design)
-        var configuration = try JSONDecoder().decode(DesignConfiguration.self, from: designData)
-        if let path = configuration.backgroundAssetPath { configuration.backgroundAssetPath = try absolute(path, in: packageURL) }
-        if let path = configuration.workspaceArtboardAssetPath { configuration.workspaceArtboardAssetPath = try absolute(path, in: packageURL) }
+        var configuration = try DesignConfiguration.decode(from: designData)
         if let path = configuration.customVolumeIconPath { configuration.customVolumeIconPath = try absolute(path, in: packageURL) }
 
         func restorePaintStack(_ stack: inout PaintStack) throws {
@@ -938,10 +854,7 @@ enum ProjectBridge {
                 try absolute(reference.path, in: packageURL)
             }
         }
-        if var fills = configuration.finderBackgroundFills {
-            try restorePaintStack(&fills)
-            configuration.finderBackgroundFills = fills
-        }
+        try restorePaintStack(&configuration.finderBackgroundFills)
         if var fills = configuration.workspaceArtboardFills {
             try restorePaintStack(&fills)
             configuration.workspaceArtboardFills = fills
