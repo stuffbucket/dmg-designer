@@ -33,6 +33,7 @@ struct DesignerView: View {
     @State private var selection: EditorSelectionState
     @State private var assets: DesignerAssetStore
     @State private var itemCommands: CanvasItemCommands
+    @State private var applicationWorkflow: ApplicationWorkflow
     @State private var sidebarWidth: CGFloat = 220
     @State private var inspectorWidth: CGFloat = 320
     @State private var dragOrigins: [UUID: CGPoint] = [:]
@@ -43,7 +44,6 @@ struct DesignerView: View {
     @State private var workspaceWebFailure: String?
     @State private var dragSnapshot: DesignConfiguration?
     @State private var sidebarPanel: SidebarPanel = .layers
-    @State private var applicationMetadata: ApplicationMetadata?
     @State private var resizeOrigin: ResizeOrigin?
     @State private var collapsedLayerGroupIDs: Set<UUID> = []
     @State private var sizeStatusHovered = false
@@ -72,6 +72,11 @@ struct DesignerView: View {
         _selection = State(initialValue: EditorSelectionState(document: document))
         _assets = State(initialValue: assets)
         _itemCommands = State(initialValue: CanvasItemCommands(
+            document: document,
+            mutations: mutations,
+            assets: assets
+        ))
+        _applicationWorkflow = State(initialValue: ApplicationWorkflow(
             document: document,
             mutations: mutations,
             assets: assets
@@ -139,15 +144,14 @@ struct DesignerView: View {
         .onAppear {
             mutations.updateUndoManager(undoManager)
             restoreArtwork()
-            refreshApplicationMetadata()
+            applicationWorkflow.refresh()
             repairLayerTreeIfNeeded()
         }
         .onChange(of: document.items.map(\.id)) { _, _ in
             repairLayerTreeIfNeeded()
         }
         .onChange(of: document.sourceAppPath) { _, _ in
-            refreshApplicationMetadata()
-            refreshApplicationLayerIcon()
+            applicationWorkflow.refresh()
         }
         .onChange(of: document.customVolumeIconPath) { _, path in
             assets.restoreVolumeIcon(path: path, document: document)
@@ -184,11 +188,11 @@ struct DesignerView: View {
             layerTree: displayedLayerTree,
             resolvedIcons: assets.resolvedIcons,
             collapsedLayerGroupIDs: $collapsedLayerGroupIDs,
-            applicationMetadata: applicationMetadata,
-            applicationDisplayName: applicationMetadata?.displayName ?? selectedApplicationName,
+            applicationMetadata: applicationWorkflow.metadata,
+            applicationDisplayName: applicationWorkflow.displayName,
             volumeIconImage: assets.volumeIconImage,
-            applicationIcon: { applicationBundleIcon },
-            applicationHasReadableIcon: { applicationHasReadableIcon },
+            applicationIcon: { applicationWorkflow.bundleIcon },
+            applicationHasReadableIcon: { applicationWorkflow.hasReadableIcon },
             canPasteItems: itemCommands.canPaste,
             actions: DesignerSidebarActions(
                 cut: itemCommands.cut,
@@ -196,8 +200,8 @@ struct DesignerView: View {
                 paste: itemCommands.paste,
                 duplicate: itemCommands.duplicate,
                 delete: itemCommands.deleteContextItems,
-                chooseApplicationSource: chooseApplicationSource,
-                revealApplicationInFinder: revealApplicationInFinder,
+                chooseApplicationSource: applicationWorkflow.chooseSource,
+                revealApplicationInFinder: applicationWorkflow.revealInFinder,
                 chooseOutputLocation: chooseOutputLocation,
                 chooseVolumeIcon: chooseVolumeIcon,
                 useApplicationVolumeIcon: useApplicationVolumeIcon,
@@ -218,20 +222,6 @@ struct DesignerView: View {
     private func repairLayerTreeIfNeeded() {
         guard !document.layerTree.isValid(roles: document.layerRoles) else { return }
         document.normalizeLayerTree()
-    }
-
-    private var applicationBundleIcon: NSImage? {
-        guard let path = document.sourceAppPath else { return nil }
-        return IconArtworkLoader.applicationIcon(at: URL(fileURLWithPath: path))
-    }
-
-    private var selectedApplicationName: String {
-        document.sourceAppPath.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "No Application Selected"
-    }
-
-    private var applicationHasReadableIcon: Bool {
-        guard let path = document.sourceAppPath else { return false }
-        return DesignDocument.hasReadableApplicationIcon(at: URL(fileURLWithPath: path))
     }
 
     private var addItemMenu: some View {
@@ -685,8 +675,8 @@ struct DesignerView: View {
             selection: selection,
             mutations: mutations,
             resolvedIcons: assets.resolvedIcons,
-            applicationIcon: { applicationBundleIcon },
-            applicationHasReadableIcon: { applicationHasReadableIcon },
+            applicationIcon: { applicationWorkflow.bundleIcon },
+            applicationHasReadableIcon: { applicationWorkflow.hasReadableIcon },
             backgroundResolver: finderBackgroundResolver,
             onChooseImage: choosePaintImageAsset,
             onChooseIcon: chooseIconAsset(for:),
@@ -731,60 +721,6 @@ struct DesignerView: View {
         mutations.register(snapshot: snapshot, actionName: actionName)
     }
 
-    private func chooseApplicationSource() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.applicationBundle]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.message = "Choose the application bundle to include in the disk image."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        let isSigned = ApplicationSignatureVerifier.isSigned(at: url)
-        if !isSigned {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "This application is not signed"
-            alert.informativeText = "macOS Gatekeeper may prevent other people from opening it. Building or signing the DMG does not sign the application inside it."
-            alert.addButton(withTitle: "Use Unsigned Application")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-        }
-
-        let replacing = document.sourceAppPath != nil
-        let snapshot = document.configuration
-        let attached = attachApplication(
-            url,
-            isSigned: isSigned,
-            allowUnsigned: !isSigned,
-            to: document
-        )
-        assets[attached.itemID] = attached.icon
-        refreshApplicationMetadata()
-        registerUndo(snapshot, actionName: replacing ? "Replace Application" : "Choose Application")
-    }
-
-    private func revealApplicationInFinder() {
-        guard let path = document.sourceAppPath else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-    }
-
-    private func refreshApplicationMetadata() {
-        guard let path = document.sourceAppPath else {
-            applicationMetadata = nil
-            return
-        }
-        applicationMetadata = ApplicationMetadata.load(from: URL(fileURLWithPath: path))
-    }
-
-    private func refreshApplicationLayerIcon() {
-        guard let item = document.items.first(where: { $0.kind == .application }) else { return }
-        guard let path = document.sourceAppPath else {
-            assets[item.id] = nil
-            return
-        }
-        assets[item.id] = IconArtworkLoader.applicationIcon(at: URL(fileURLWithPath: path))
-    }
-
     private func chooseOutputLocation() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -824,7 +760,7 @@ struct DesignerView: View {
     }
 
     private func useApplicationVolumeIcon() {
-        guard applicationHasReadableIcon else { return }
+        guard applicationWorkflow.hasReadableIcon else { return }
         let snapshot = document.configuration
         document.volumeIconTreatment = .application
         registerUndo(snapshot, actionName: "Use Application Volume Icon")
