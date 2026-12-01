@@ -4,10 +4,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct DesignerView: View {
-    private enum ArtworkSelection {
-        case finderBackground
-    }
-
     private enum SidebarPanel: String, CaseIterable, Identifiable {
         case layers, finder, application, diskImage
 
@@ -63,6 +59,7 @@ struct DesignerView: View {
     @Environment(ProjectSession.self) private var projectSession
 
     @State private var mutations: DocumentMutationCoordinator
+    @State private var selection: EditorSelectionState
     @State private var sidebarWidth: CGFloat = 220
     @State private var inspectorWidth: CGFloat = 320
     @State private var dragOrigins: [UUID: CGPoint] = [:]
@@ -73,16 +70,13 @@ struct DesignerView: View {
     @State private var workspaceWebLoading = false
     @State private var workspaceWebFailure: String?
     @State private var volumeIconImage: NSImage?
-    @State private var selectedArtwork: ArtworkSelection?
     @State private var dragSnapshot: DesignConfiguration?
     @State private var sidebarPanel: SidebarPanel = .layers
     @State private var applicationMetadata: ApplicationMetadata?
     @State private var resizeOrigin: ResizeOrigin?
     @State private var collapsedLayerGroupIDs: Set<UUID> = []
-    @State private var resizeHandleItemID: UUID?
     @State private var sizeStatusHovered = false
     @State private var exportAfterBuildSheetDismisses = false
-    @State private var activeCanvasTool: CanvasEditorTool = .select
     @AppStorage("canvasTool.content") private var contentToolOption: ContentToolOption = .application
     @AppStorage("canvasTool.artwork") private var artworkToolOption: ArtworkToolOption = .image
     @AppStorage("canvasTool.shape") private var shapeToolOption: ShapeToolOption = .rectangle
@@ -90,10 +84,21 @@ struct DesignerView: View {
 
     private static let layerPasteboardType = NSPasteboard.PasteboardType("com.stuffbucket.dmg-studio.canvas-items")
 
+    private var activeCanvasTool: CanvasEditorTool {
+        get { selection.activeTool }
+        nonmutating set { selection.activeTool = newValue }
+    }
+
+    private var resizeHandleItemID: UUID? {
+        get { selection.resizeHandleItemID }
+        nonmutating set { selection.resizeHandleItemID = newValue }
+    }
+
     init(document: DesignDocument, onShowTemplates: @escaping () -> Void) {
         self.document = document
         self.onShowTemplates = onShowTemplates
         _mutations = State(initialValue: DocumentMutationCoordinator(document: document))
+        _selection = State(initialValue: EditorSelectionState(document: document))
     }
 
     var body: some View {
@@ -108,7 +113,22 @@ struct DesignerView: View {
                 .frame(width: inspectorWidth)
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .toolbar { toolbarContent }
+        .toolbar {
+            DesignerToolbarContent(
+                projectName: undoableDocumentBinding(\.projectName, actionName: "Rename Project"),
+                onShowTemplates: onShowTemplates,
+                onCaptureFinderWindow: { captureScreenshot(.finderWindow) },
+                onCaptureOverallScene: { captureScreenshot(.overallScene) },
+                onSave: saveDesign,
+                onBuild: {
+                    if document.sourceAppPath == nil || !document.hasReadableApplicationIcon {
+                        buildSheetPresented = true
+                    } else {
+                        projectSession.exportDMG()
+                    }
+                }
+            )
+        }
         .modifier(HiddenToolbarTitle())
         .toolbarBackground(Color(nsColor: .windowBackgroundColor), for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
@@ -178,72 +198,6 @@ struct DesignerView: View {
         .onExitCommand(perform: clearSelection)
     }
 
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            TextField(
-                "Project Name",
-                text: undoableDocumentBinding(\.projectName, actionName: "Rename Project")
-            )
-                .textFieldStyle(.plain)
-                .font(.system(size: 13, weight: .semibold))
-                .multilineTextAlignment(.center)
-                .frame(minWidth: 140, idealWidth: 220, maxWidth: 300)
-                .accessibilityLabel("Project name")
-        }
-        // Design utilities share one group before Save and Build. On macOS 26 the spacer gives the
-        // utility and document-action groups their own glass treatments.
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button(action: onShowTemplates) {
-                Image(systemName: "square.grid.2x2")
-                    .font(.system(size: 16, weight: .regular))
-                    .frame(width: 24, height: 24, alignment: .center)
-            }
-            .help("Choose a template without replacing your app or volume name")
-
-            Button {
-                captureScreenshot(.finderWindow)
-            } label: {
-                Image(systemName: "camera")
-                    .font(.system(size: 16, weight: .regular))
-                    .frame(width: 24, height: 24, alignment: .center)
-            }
-            .help("Capture the Finder window composite")
-            .accessibilityLabel("Capture Finder window screenshot")
-
-            Button {
-                captureScreenshot(.overallScene)
-            } label: {
-                Image(systemName: "camera.viewfinder")
-                    .font(.system(size: 16, weight: .regular))
-                    .frame(width: 24, height: 24, alignment: .center)
-            }
-            .help("Capture the 1920 × 1080 overall scene")
-            .accessibilityLabel("Capture overall scene screenshot")
-        }
-        if #available(macOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button(action: saveDesign) {
-                Image(systemName: "square.and.arrow.down")
-                    .frame(width: 24, height: 24)
-            }
-            .help("Save Design")
-            Button {
-                if document.sourceAppPath == nil || !document.hasReadableApplicationIcon {
-                    buildSheetPresented = true
-                } else {
-                    projectSession.exportDMG()
-                }
-            } label: {
-                Image(systemName: "externaldrive.badge.plus")
-                    .frame(width: 24, height: 24)
-            }
-            .help("Build DMG")
-        }
-    }
-
     private var layersSidebar: some View {
         VStack(spacing: 0) {
             Picker("Navigation", selection: $sidebarPanel) {
@@ -293,23 +247,12 @@ struct DesignerView: View {
         document.normalizeLayerTree()
     }
 
-    /// Outline selection: layers, groups, and the Finder Background. The Finder Background is
-    /// mirrored into `selectedArtwork` because that is what drives its inspector.
     private var layerOutlineSelection: Set<UUID> {
-        var ids = document.selectedLayerIDs
-        if selectedArtwork == .finderBackground {
-            ids = [LayerTree.finderBackgroundID]
-        } else {
-            ids.remove(LayerTree.finderBackgroundID)
-        }
-        return ids
+        document.selectedLayerIDs
     }
 
     private func setLayerOutlineSelection(_ ids: Set<UUID>) {
-        activeCanvasTool = .select
-        resizeHandleItemID = nil
-        document.selectedLayerIDs = ids
-        selectedArtwork = ids == [LayerTree.finderBackgroundID] ? .finderBackground : nil
+        selection.setOutlineSelection(ids)
     }
 
     private var contentsSidebar: some View {
@@ -1198,7 +1141,7 @@ struct DesignerView: View {
 
     @ViewBuilder
     private var inspector: some View {
-        if selectedArtwork == nil && selectionCount == 0 {
+        if document.selectedLayerIDs.isEmpty {
             ContentUnavailableView(
                 "No Selection",
                 systemImage: "cursorarrow",
@@ -1209,7 +1152,7 @@ struct DesignerView: View {
         } else {
             ScrollView {
                 VStack(spacing: DesignerTokens.spacingL) {
-                    if selectedArtwork == .finderBackground {
+                    if selection.isFinderBackgroundSelected {
                         finderBackgroundInspector
                     } else if selectionCount > 1 {
                         InspectorSection("\(selectionCount) Selected Items") {
@@ -1694,7 +1637,7 @@ struct DesignerView: View {
     }
 
     private var selectionCount: Int {
-        document.selectedItemIDs.count
+        selection.selectionCount
     }
 
     private func itemBinding(for id: UUID) -> Binding<CanvasItem> {
@@ -1702,23 +1645,11 @@ struct DesignerView: View {
     }
 
     private func selectCanvasItem(_ id: UUID, extending: Bool) {
-        let wasSoleSelection = document.selectedItemIDs == [id]
-        selectItem(id, extending: extending)
-        resizeHandleItemID = !extending && wasSoleSelection ? id : nil
+        selection.selectCanvasItem(id, extending: extending)
     }
 
     private func selectItem(_ id: UUID, extending: Bool) {
-        activeCanvasTool = .select
-        selectedArtwork = nil
-        if extending {
-            if document.selectedItemIDs.contains(id) {
-                document.selectedItemIDs.remove(id)
-            } else {
-                document.selectedItemIDs.insert(id)
-            }
-        } else {
-            document.selectedItemIDs = [id]
-        }
+        selection.selectLayer(id, extending: extending)
     }
 
     private func alignSelection(_ action: AlignmentAction) {
@@ -1788,11 +1719,7 @@ struct DesignerView: View {
     }
 
     private func clearSelection() {
-        activeCanvasTool = .select
-        NSApp.keyWindow?.makeFirstResponder(nil)
-        document.selectedItemIDs.removeAll()
-        resizeHandleItemID = nil
-        selectedArtwork = nil
+        selection.clear()
     }
 
     private func registerUndo(_ snapshot: DesignConfiguration, actionName: String) {
@@ -1973,7 +1900,6 @@ struct DesignerView: View {
         )
         if kind == .symlink { item.label = url.deletingPathExtension().lastPathComponent }
         insertItem(item)
-        selectedArtwork = nil
         resolvedIcons[item.id] = NSWorkspace.shared.icon(forFile: url.path)
         document.refreshEstimatedImageSize()
         registerUndo(snapshot, actionName: "Add Item")
@@ -1998,7 +1924,6 @@ struct DesignerView: View {
             height: 120
         )
         insertItem(item)
-        selectedArtwork = nil
         registerUndo(snapshot, actionName: "Add Artwork")
         Task { @MainActor in
             do {
@@ -2102,8 +2027,7 @@ struct DesignerView: View {
         AnyGesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in
-                    selectedArtwork = nil
-                    if dragOrigins.isEmpty {
+                                if dragOrigins.isEmpty {
                         if !document.selectedItemIDs.contains(item.id) {
                             document.selectedItemIDs = [item.id]
                         }
@@ -2204,7 +2128,6 @@ struct DesignerView: View {
         )
         item.initializeDefaultFillsIfNeeded()
         insertItem(item)
-        selectedArtwork = nil
         registerUndo(snapshot, actionName: "Add \(option.title)")
     }
 
@@ -2226,15 +2149,13 @@ struct DesignerView: View {
             stroke: stroke
         )
         insertItem(item)
-        selectedArtwork = nil
         registerUndo(snapshot, actionName: "Add \(option.title)")
     }
 
     private func addItem(_ kind: CanvasItemKind, at position: CGPoint? = nil) {
         if kind == .applicationsLink,
            let existing = document.items.first(where: { $0.kind == .applicationsLink }) {
-            selectedArtwork = nil
-            document.selectedItemID = existing.id
+                document.selectedItemID = existing.id
             return
         }
 
@@ -2275,7 +2196,6 @@ struct DesignerView: View {
         }
         item.initializeDefaultFillsIfNeeded()
         insertItem(item)
-        selectedArtwork = nil
         registerUndo(snapshot, actionName: "Add Item")
     }
 
@@ -2342,7 +2262,6 @@ struct DesignerView: View {
                     : NSWorkspace.shared.icon(forFile: path)
             }
         }
-        selectedArtwork = nil
         document.selectedItemIDs = pastedIDs
         document.refreshEstimatedImageSize()
         registerUndo(snapshot, actionName: copiedItems.count == 1 ? "Paste Item" : "Paste Items")
@@ -2364,7 +2283,6 @@ struct DesignerView: View {
             if let image = resolvedIcons[original.id] { resolvedIcons[copy.id] = image }
             duplicatedIDs.insert(copy.id)
         }
-        selectedArtwork = nil
         document.selectedItemIDs = duplicatedIDs
         document.refreshEstimatedImageSize()
         registerUndo(snapshot, actionName: items.count == 1 ? "Duplicate Item" : "Duplicate Items")
