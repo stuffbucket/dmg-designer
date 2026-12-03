@@ -571,7 +571,8 @@ private struct FinderBackgroundExportView: View {
     let configuration: DesignConfiguration
 
     private var artworkBackToFront: [CanvasItem] {
-        let artwork = configuration.items.filter(\.kind.isArtwork)
+        let showInstruction = configuration.showInstruction
+        let artwork = configuration.items.filter { $0.kind.isArtwork && (!$0.isInstallInstruction || showInstruction) }
         let lookup = Dictionary(artwork.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let layerTree = configuration.layerTree
         return layerTree.leavesBackToFront.compactMap { leaf in
@@ -587,7 +588,6 @@ private struct FinderBackgroundExportView: View {
     private var generatedPaintRenderer: GeneratedPaintRenderer {
         let style = configuration.style
         let accent = configuration.accentHex
-        let volumeName = configuration.volumeName
         let showInstruction = configuration.showInstruction
         return GeneratedPaintRenderer { paint, size in
             guard paint.generator == .finderTemplate else { return nil }
@@ -595,7 +595,6 @@ private struct FinderBackgroundExportView: View {
                 FinderBackgroundView(
                     style: paint.templateStyle ?? style,
                     accentHex: paint.templateAccentHex ?? accent,
-                    volumeName: volumeName,
                     canvasWidth: size.width,
                     canvasHeight: size.height,
                     showInstruction: showInstruction

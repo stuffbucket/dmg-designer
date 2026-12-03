@@ -6,6 +6,20 @@ import Foundation
 enum LayerTemplateRole: String, Codable, CaseIterable, Sendable {
     case installArrow
     case installInstruction
+    /// Template title text; follows the volume name until the user edits it.
+    case heading
+    /// Small label above the heading.
+    case eyebrow
+    /// Supporting line below the heading.
+    case tagline
+
+    /// Template text layers that a template switch may retitle, restyle, or remove while unedited.
+    var isTemplateText: Bool {
+        switch self {
+        case .installInstruction, .heading, .eyebrow, .tagline: true
+        case .installArrow: false
+        }
+    }
 }
 
 // MARK: - Geometry

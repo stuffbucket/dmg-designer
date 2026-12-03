@@ -104,7 +104,7 @@ final class DesignModelTests: XCTestCase {
         let decoded = try DesignConfiguration.decode(from: data)
         XCTAssertEqual(decoded, document.configuration)
         XCTAssertEqual(decoded.schemaVersion, DesignSchema.currentVersion)
-        XCTAssertEqual(decoded.schemaVersion, 6)
+        XCTAssertEqual(decoded.schemaVersion, 7)
         XCTAssertEqual(decoded.projectName, "Nightly Installer")
         XCTAssertEqual(decoded.volumeName, document.volumeName)
         XCTAssertEqual(decoded.items, document.items)
@@ -292,6 +292,78 @@ final class DesignModelTests: XCTestCase {
         document.items[applicationIndex].customIconPath = nil
         document.items[applicationIndex].sourcePath = nil
         XCTAssertEqual(document.diskImageStatus, .needsApplication)
+    }
+
+    func testEveryTemplateProvidesItsTextAsEditableLayers() throws {
+        for template in TemplateCatalog.templates {
+            let instructions = template.items.filter { $0.templateRole == .installInstruction }
+            XCTAssertEqual(instructions.count, 1, template.id)
+            let instruction = try XCTUnwrap(instructions.first)
+            XCTAssertEqual(instruction.kind, .text, template.id)
+            XCTAssertTrue(instruction.isInstallInstruction, template.id)
+            for item in template.items where item.templateRole?.isTemplateText == true {
+                XCTAssertEqual(item.kind, .text, template.id)
+                XCTAssertFalse(item.label.isEmpty, template.id)
+                XCTAssertGreaterThan(item.width, 0, template.id)
+                XCTAssertGreaterThan(item.height, 0, template.id)
+                XCTAssertTrue(template.layerTree.leavesBackToFront.contains(.layer(item.id)), template.id)
+            }
+        }
+        let blueprint = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "blueprint" })
+        XCTAssertEqual(blueprint.items.first { $0.templateRole == .heading }?.label, blueprint.volumeName)
+        let editorial = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "editorial" })
+        XCTAssertEqual(editorial.items.first { $0.templateRole == .heading }?.label, editorial.volumeName.uppercased())
+    }
+
+    func testSwitchingTemplatesReplacesUneditedTemplateTextWithoutOverlap() throws {
+        let glass = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "glass" })
+        let aurora = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "aurora" })
+        let blueprint = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "blueprint" })
+        let document = DesignDocument(template: glass)
+
+        document.applyTemplate(aurora)
+        var instructions = document.items.filter { $0.templateRole == .installInstruction }
+        XCTAssertEqual(instructions.map(\.label), ["MOVE TO APPLICATIONS"])
+        XCTAssertEqual(instructions.first?.y, aurora.items.first { $0.templateRole == .installInstruction }?.y)
+
+        document.applyTemplate(blueprint)
+        XCTAssertEqual(document.items.filter { $0.templateRole == .heading }.map(\.label), [document.volumeName])
+        XCTAssertEqual(document.items.filter { $0.templateRole == .tagline }.count, 1)
+
+        document.applyTemplate(aurora)
+        XCTAssertTrue(document.items.allSatisfy { $0.templateRole != .heading && $0.templateRole != .tagline })
+        instructions = document.items.filter { $0.templateRole == .installInstruction }
+        XCTAssertEqual(instructions.map(\.label), ["MOVE TO APPLICATIONS"])
+        XCTAssertTrue(document.layerTree.isValid(roles: document.layerRoles))
+    }
+
+    func testSwitchingTemplatesKeepsEditedTemplateText() throws {
+        let blueprint = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "blueprint" })
+        let minimal = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "minimal" })
+        let document = DesignDocument(template: blueprint)
+        let headingIndex = try XCTUnwrap(document.items.firstIndex { $0.templateRole == .heading })
+        document.items[headingIndex].label = "Welcome"
+        let instructionIndex = try XCTUnwrap(document.items.firstIndex { $0.templateRole == .installInstruction })
+        document.items[instructionIndex].label = "Install me"
+
+        document.applyTemplate(minimal)
+
+        XCTAssertEqual(document.items.filter { $0.templateRole == .heading }.map(\.label), ["Welcome"])
+        XCTAssertEqual(document.items.filter { $0.templateRole == .installInstruction }.map(\.label), ["Install me"])
+        XCTAssertTrue(document.items.allSatisfy { $0.templateRole != .tagline })
+    }
+
+    func testHeadingFollowsVolumeRenameUntilEdited() throws {
+        let editorial = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "editorial" })
+        let document = DesignDocument(template: editorial)
+        let headingIndex = try XCTUnwrap(document.items.firstIndex { $0.templateRole == .heading })
+
+        document.volumeName = "Nightly"
+        XCTAssertEqual(document.items[headingIndex].label, "NIGHTLY")
+
+        document.items[headingIndex].label = "Custom"
+        document.volumeName = "Release"
+        XCTAssertEqual(document.items[headingIndex].label, "Custom")
     }
 
     // MARK: Layer model

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Quit any running DMG Studio, optionally rebuild, relaunch the packaged app, and wait for its window.
+# Usage: launch [--build]
+set -euo pipefail
+ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+UI="$(cd "$(dirname "$0")" && pwd)/ui"
+APP="$ROOT/.build/DMG Studio.app"
+if [[ "${1:-}" == "--build" || ! -d "$APP" ]]; then
+    "$ROOT/scripts/package-app.sh" >&2
+fi
+pkill -x DMGDesigner 2>/dev/null || true
+# `open` while the old instance is still exiting can leave a windowless or duplicate process.
+for _ in $(seq 50); do pgrep -x DMGDesigner >/dev/null || break; perl -e 'select(undef,undef,undef,0.1)'; done
+pgrep -x DMGDesigner >/dev/null && pkill -9 -x DMGDesigner
+open "$APP"
+"$UI" wait 20

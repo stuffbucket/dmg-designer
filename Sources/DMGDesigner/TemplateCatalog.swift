@@ -14,7 +14,8 @@ enum TemplateCatalog {
             appX: 335,
             appY: 224,
             applicationsX: 555,
-            applicationsY: 224
+            applicationsY: 224,
+            frontArtwork: blueprintText(volumeName: "Your App")
         ),
         template(
             id: "glass",
@@ -42,7 +43,8 @@ enum TemplateCatalog {
             appX: 218,
             appY: 210,
             applicationsX: 442,
-            applicationsY: 210
+            applicationsY: 210,
+            frontArtwork: [auroraInstruction]
         ),
         template(
             id: "editorial",
@@ -55,7 +57,8 @@ enum TemplateCatalog {
             appX: 220,
             appY: 222,
             applicationsX: 492,
-            applicationsY: 222
+            applicationsY: 222,
+            frontArtwork: editorialText(volumeName: "Studio App")
         ),
         template(
             id: "minimal",
@@ -68,7 +71,8 @@ enum TemplateCatalog {
             appX: 218,
             appY: 210,
             applicationsX: 442,
-            applicationsY: 210
+            applicationsY: 210,
+            frontArtwork: [minimalInstruction]
         )
     ]
 
@@ -155,16 +159,121 @@ enum TemplateCatalog {
     }
 
     private static var glassInstruction: CanvasItem {
-        var instruction = CanvasItem(kind: .text, label: "DRAG TO INSTALL", x: 330, y: 357)
-        instruction.width = 260
-        instruction.height = 28
-        instruction.fontSize = 12
-        instruction.fontWeight = .bold
-        instruction.letterSpacing = 2.4
+        var instruction = textLayer(
+            "DRAG TO INSTALL",
+            role: .installInstruction,
+            x: 330, y: 357, width: 260, height: 28,
+            fontSize: 12, weight: .bold, letterSpacing: 2.4
+        )
         instruction.labelTextHex = "FFFFFF"
         instruction.opacity = 0.78
-        instruction.isInstallInstruction = true
-        instruction.templateRole = .installInstruction
         return instruction
+    }
+
+    // MARK: Template text
+    //
+    // Template text is ordinary editable text layers; the generated Finder background artwork never
+    // draws text. Positions reproduce each style's original typographic layout on the 660 × 400 canvas.
+
+    /// Blueprint's title column sits right of the artwork panel, between x = 264 and x = 630.
+    private static func blueprintText(volumeName: String) -> [CanvasItem] {
+        [
+            textLayer(
+                volumeName,
+                role: .heading,
+                x: 447, y: 42, width: 366, height: 38,
+                fontSize: 31, weight: .bold, alignment: .leading
+            ),
+            textLayer(
+                "OPEN  ·  DRAG  ·  DONE",
+                role: .tagline,
+                x: 447, y: 85, width: 366, height: 14,
+                fontFamily: "Menlo", fontSize: 10, weight: .medium, alignment: .leading
+            ),
+            textLayer(
+                "DRAG ONTO APPLICATIONS TO INSTALL",
+                role: .installInstruction,
+                x: 447, y: 383, width: 366, height: 16,
+                fontSize: 11, weight: .semibold, letterSpacing: 1.7
+            )
+        ]
+    }
+
+    private static var auroraInstruction: CanvasItem {
+        var instruction = textLayer(
+            "MOVE TO APPLICATIONS",
+            role: .installInstruction,
+            x: 330, y: 360, width: 300, height: 16,
+            fontSize: 11, weight: .semibold, letterSpacing: 2.2
+        )
+        instruction.labelTextHex = "FFFFFF"
+        return instruction
+    }
+
+    /// Editorial's type block is inset past the accent rule, between x = 72 and x = 592.
+    private static func editorialText(volumeName: String) -> [CanvasItem] {
+        [
+            textLayer(
+                "INSTALLATION",
+                role: .eyebrow,
+                x: 332, y: 40, width: 520, height: 14,
+                fontFamily: "Menlo", fontSize: 11, weight: .bold, letterSpacing: 2, alignment: .leading
+            ),
+            textLayer(
+                volumeName.uppercased(),
+                role: .heading,
+                x: 332, y: 69, width: 520, height: 40,
+                fontFamily: "Georgia", fontSize: 34, weight: .black, alignment: .leading
+            ),
+            textLayer(
+                "A simple move from here to there.",
+                role: .tagline,
+                x: 332, y: 98, width: 520, height: 16,
+                fontFamily: "Georgia", fontSize: 13, weight: .regular, alignment: .leading
+            ),
+            textLayer(
+                "01  OPEN    02  DRAG    03  LAUNCH",
+                role: .installInstruction,
+                x: 232, y: 368, width: 320, height: 14,
+                fontFamily: "Menlo", fontSize: 10, weight: .semibold, letterSpacing: 1.2, alignment: .leading
+            )
+        ]
+    }
+
+    private static var minimalInstruction: CanvasItem {
+        textLayer(
+            "Drag your app to Applications",
+            role: .installInstruction,
+            x: 330, y: 358, width: 300, height: 16,
+            fontSize: 12, weight: .medium
+        )
+    }
+
+    /// A template text layer. Colors stay automatic so the text keeps contrast with the background.
+    private static func textLayer(
+        _ text: String,
+        role: LayerTemplateRole,
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        fontFamily: String = "System",
+        fontSize: Double,
+        weight: TextWeight,
+        letterSpacing: Double = 0,
+        alignment: TextAlignmentOption = .center
+    ) -> CanvasItem {
+        var item = CanvasItem(kind: .text, label: text, x: x, y: y)
+        item.width = width
+        item.height = height
+        item.fontFamily = fontFamily
+        item.fontSize = fontSize
+        item.fontWeight = weight
+        item.letterSpacing = letterSpacing
+        item.lineSpacing = 0
+        item.textAlignment = alignment
+        item.isInstallInstruction = role == .installInstruction
+        item.templateRole = role
+        return item
     }
 }

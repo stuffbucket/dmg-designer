@@ -505,7 +505,9 @@ final class DesignDocument {
     var name: String
     var projectName: String
     var isEdited: Bool
-    var volumeName: String
+    var volumeName: String {
+        didSet { synchronizeHeadingText(from: oldValue) }
+    }
     /// Template identity; the generated Finder template paint and contrast fallbacks read it.
     var style: BackgroundStyle
     var accentHex: String
@@ -710,6 +712,7 @@ final class DesignDocument {
             }
             guard let index = match else {
                 var added = templateItem
+                added.label = templateTextLabel(for: templateItem, in: template)
                 added.initializeDefaultFillsIfNeeded()
                 items.append(added)
                 continue
@@ -722,10 +725,50 @@ final class DesignDocument {
                 items[index].geometry = templateItem.geometry
                 items[index].stroke = templateItem.stroke
             }
+            if templateItem.templateRole?.isTemplateText == true, templateItem.kind == .text, items[index].kind == .text {
+                if isUneditedTemplateText(items[index]) {
+                    items[index].label = templateTextLabel(for: templateItem, in: template)
+                }
+                items[index].width = templateItem.width
+                items[index].height = templateItem.height
+                items[index].fontFamily = templateItem.fontFamily
+                items[index].fontWeight = templateItem.fontWeight
+                items[index].fontSize = templateItem.fontSize
+                items[index].letterSpacing = templateItem.letterSpacing
+                items[index].lineSpacing = templateItem.lineSpacing
+                items[index].textAlignment = templateItem.textAlignment
+                items[index].labelTextHex = templateItem.labelTextHex
+                items[index].opacity = templateItem.opacity
+            }
+        }
+        // Unedited template text the new template doesn't use would only collide with its layout.
+        let templateRoles = Set(template.items.compactMap(\.templateRole))
+        items.removeAll { item in
+            guard let role = item.templateRole, role.isTemplateText, !templateRoles.contains(role) else { return false }
+            return isUneditedTemplateText(item)
         }
         normalizeLayerTree()
         selectedLayerIDs = Set(items.first(where: { $0.kind == .application }).map { [$0.id] } ?? [])
         isEdited = true
+    }
+
+    /// The text a template's text layer shows in this document. Headings follow the volume name,
+    /// keeping the template's capitalization.
+    private func templateTextLabel(for templateItem: CanvasItem, in template: DesignTemplate) -> String {
+        guard templateItem.templateRole == .heading else { return templateItem.label }
+        if templateItem.label == template.volumeName { return volumeName }
+        if templateItem.label == template.volumeName.uppercased() { return volumeName.uppercased() }
+        return templateItem.label
+    }
+
+    /// True while a template text layer still shows template-provided text, so template switches and
+    /// volume renames may replace it without discarding the user's words.
+    private func isUneditedTemplateText(_ item: CanvasItem) -> Bool {
+        guard let role = item.templateRole, role.isTemplateText else { return false }
+        if role == .heading, item.label == volumeName || item.label == volumeName.uppercased() { return true }
+        return TemplateCatalog.templates.contains { template in
+            template.items.contains { $0.templateRole == role && $0.label == item.label }
+        }
     }
 
     /// Throwing form of `restore` for callers that surface schema errors to the user.
@@ -828,6 +871,18 @@ final class DesignDocument {
         PaintStack([.solid(hex: "404040", id: PaintIdentity.derivedID(from: workspaceArtboardPaintOwnerID, component: "fill.0"))])
     }
 
+    /// Heading text that still shows the volume name follows a rename, keeping its capitalization.
+    private func synchronizeHeadingText(from oldName: String) {
+        guard oldName != volumeName else { return }
+        for index in items.indices where items[index].templateRole == .heading {
+            if items[index].label == oldName {
+                items[index].label = volumeName
+            } else if items[index].label == oldName.uppercased() {
+                items[index].label = volumeName.uppercased()
+            }
+        }
+    }
+
     /// Keeps the single required application layer aligned with the shared application source.
     func synchronizeApplicationItem() {
         let sourceURL = sourceAppPath.map { URL(fileURLWithPath: $0) }
@@ -927,8 +982,9 @@ final class DesignDocument {
 /// The persisted design schema. Only the current schema loads; older designs are rejected rather
 /// than migrated.
 enum DesignSchema {
-    /// Hierarchical layer tree, vector path layers, and paint stacks.
-    static let currentVersion = 6
+    /// Hierarchical layer tree, vector path layers, paint stacks, and template text as editable
+    /// layers (generated Finder backgrounds no longer draw text).
+    static let currentVersion = 7
 
     enum CompatibilityError: Error, Equatable, LocalizedError {
         case newerSchema(found: Int, supported: Int)

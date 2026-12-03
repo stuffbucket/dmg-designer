@@ -162,7 +162,6 @@ struct FinderWindowPreview: View {
     private var finderGeneratedPaintRenderer: GeneratedPaintRenderer {
         let fallbackStyle = style
         let fallbackAccent = accentHex
-        let currentVolumeName = volumeName
         let instructionVisible = showInstruction
         return GeneratedPaintRenderer { paint, size in
             switch paint.generator {
@@ -171,7 +170,6 @@ struct FinderWindowPreview: View {
                     FinderBackgroundView(
                         style: paint.templateStyle ?? fallbackStyle,
                         accentHex: paint.templateAccentHex ?? fallbackAccent,
-                        volumeName: currentVolumeName,
                         canvasWidth: size.width,
                         canvasHeight: size.height,
                         showInstruction: instructionVisible
@@ -589,7 +587,6 @@ struct WorkspaceArtboardView: View {
 struct FinderBackgroundView: View {
     let style: BackgroundStyle
     let accentHex: String
-    let volumeName: String
     let canvasWidth: Double
     let canvasHeight: Double
     let showInstruction: Bool
@@ -655,35 +652,22 @@ struct FinderBackgroundView: View {
                 }
                 .frame(width: 232)
                 Rectangle().fill(.black.opacity(0.75)).frame(width: 2)
+                // Title and instruction rules; their text is editable template text layers.
                 ZStack(alignment: .topLeading) {
                     Color.clear
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text(volumeName)
-                            .font(.system(size: 31, weight: .bold, design: .rounded))
-                            .foregroundStyle(generatedForeground(atX: 380, y: 58))
-                        Rectangle().fill(generatedForeground(atX: 380, y: 90)).frame(height: 1)
-                            .overlay(alignment: .leading) {
-                                Diamond().fill(accent).frame(width: 12, height: 12)
-                            }
-                        Text("OPEN  ·  DRAG  ·  DONE")
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(generatedForeground(atX: 380, y: 112))
-                    }
-                    .padding(.top, 38)
-                    .padding(.horizontal, 30)
-                    if showInstruction {
-                        VStack(spacing: 8) {
-                            Rectangle().fill(generatedForeground(atX: 380, y: 345)).frame(height: 1)
-                            Text("DRAG ONTO APPLICATIONS TO INSTALL")
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .tracking(1.7)
-                                .foregroundStyle(generatedForeground(atX: 430, y: 370))
+                    Rectangle().fill(generatedForeground(atX: 380, y: 69)).frame(height: 1)
+                        .overlay(alignment: .leading) {
+                            Diamond().fill(accent).frame(width: 12, height: 12)
                         }
                         .padding(.horizontal, 30)
-                        .padding(.bottom, 25)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .offset(y: 69)
+                    if showInstruction {
+                        Rectangle().fill(generatedForeground(atX: 380, y: 368)).frame(height: 1)
+                            .padding(.horizontal, 30)
+                            .offset(y: 368)
                     }
                 }
+                .frame(height: canvasHeight)
             }
         case .glass:
             ZStack {
@@ -695,39 +679,12 @@ struct FinderBackgroundView: View {
                 Ellipse().fill(.purple.opacity(0.72)).frame(width: 430, height: 190).blur(radius: 55).rotationEffect(.degrees(-20)).offset(x: -170, y: -110)
                 Ellipse().fill(.cyan.opacity(0.55)).frame(width: 410, height: 160).blur(radius: 60).rotationEffect(.degrees(18)).offset(x: 210, y: 100)
                 Ellipse().fill(.pink.opacity(0.42)).frame(width: 330, height: 120).blur(radius: 48).offset(x: 0, y: 170)
-                if showInstruction {
-                    Text("MOVE TO APPLICATIONS")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .tracking(2.2)
-                        .foregroundStyle(generatedForeground(atX: canvasWidth / 2, y: canvasHeight / 2 + 160, preferredHex: "FFFFFF"))
-                        .offset(y: 160)
-                }
             }
         case .editorial:
             ZStack(alignment: .topLeading) {
+                Color.clear
                 Rectangle().fill(accent).frame(width: 18).padding(.leading, 32)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("INSTALLATION")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .tracking(2)
-                        .foregroundStyle(generatedForeground(atX: 150, y: 42))
-                    Text(volumeName.uppercased())
-                        .font(.system(size: 34, weight: .black, design: .serif))
-                        .foregroundStyle(generatedForeground(atX: 180, y: 80))
-                    Text("A simple move from here to there.")
-                        .font(.system(size: 13, design: .serif))
-                        .foregroundStyle(generatedForeground(atX: 180, y: 122))
-                }
-                .padding(.leading, 72)
-                .padding(.top, 34)
                 Rectangle().fill(.black.opacity(0.68)).frame(width: 2, height: 205).offset(x: 622, y: 32)
-                if showInstruction {
-                    Text("01  OPEN    02  DRAG    03  LAUNCH")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .tracking(1.2)
-                        .foregroundStyle(generatedForeground(atX: 220, y: 372))
-                        .offset(x: 72, y: 362)
-                }
             }
         case .minimal:
             ZStack {
@@ -735,12 +692,6 @@ struct FinderBackgroundView: View {
                     .fill(.white.opacity(0.58))
                     .frame(width: 520, height: 250)
                     .overlay { RoundedRectangle(cornerRadius: 28).stroke(.black.opacity(0.06)) }
-                if showInstruction {
-                    Text("Drag your app to Applications")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(generatedForeground(atX: canvasWidth / 2, y: canvasHeight / 2 + 158))
-                        .offset(y: 158)
-                }
             }
         }
     }
