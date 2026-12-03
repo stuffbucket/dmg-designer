@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Compiles ui.swift once (cached in $TMPDIR) and runs it. See SKILL.md for commands.
+set -euo pipefail
+SRC="$(cd "$(dirname "$0")" && pwd)/ui.swift"
+BIN="${TMPDIR:-/tmp}/dmg-studio-ui/ui"
+if [[ ! -x "$BIN" || "$SRC" -nt "$BIN" ]]; then
+    mkdir -p "$(dirname "$BIN")"
+    swiftc -O -o "$BIN" "$SRC" >&2
+fi
+exec "$BIN" "$@"
