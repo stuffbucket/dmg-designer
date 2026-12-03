@@ -23,16 +23,4 @@ struct FinderBackgroundResolver {
             alpha: document.finderBackgroundOpacity
         )
     }
-
-    func automaticLabelHex(for item: CanvasItem) -> String {
-        let base = effectiveHex(for: item)
-        let effective = item.labelBackdrop == .none
-            ? base
-            : AccessibleContrast.blendedHex(
-                foregroundHex: item.labelBackdropHex,
-                over: base,
-                alpha: 0.88
-            )
-        return AccessibleContrast.foregroundHex(backgroundHex: effective)
-    }
 }

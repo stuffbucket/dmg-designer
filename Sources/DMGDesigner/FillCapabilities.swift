@@ -319,7 +319,8 @@ enum PaintOwner: String, CaseIterable, Identifiable, Sendable {
     case imageLayer
     case finderBackground
     case workspaceArtboard
-    /// Applications, the Applications link, files, folders, and symlinks: Finder draws these.
+    /// Applications, the Applications link, files, folders, and symlinks: Finder draws their icons and
+    /// labels. Their fill paints the label plate drawn into the Finder background.
     case finderManagedItem
 
     var id: String { rawValue }
@@ -426,7 +427,7 @@ struct PaintOwnerCapabilities: Sendable, Equatable {
     }
 
     static let finderManagedExplanation =
-        "Finder draws application, file, folder, and link icons itself, so they can't have fills or strokes."
+        "Finder draws application, file, folder, and link icons itself, so they can't have strokes."
 
     static func capabilities(for owner: PaintOwner) -> PaintOwnerCapabilities {
         let editable: Set<PaintKind> = [.solid, .gradient, .image]
@@ -489,7 +490,7 @@ struct PaintOwnerCapabilities: Sendable, Equatable {
         case .finderManagedItem:
             return PaintOwnerCapabilities(
                 owner: owner,
-                fill: .unsupported(finderManagedExplanation),
+                fill: role(editable),
                 stroke: .unsupported(finderManagedExplanation),
                 fillMasking: .bounds
             )

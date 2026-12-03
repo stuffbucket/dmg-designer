@@ -1,22 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!--
+    macOS app icon grid (Big Sur and later): a 1024 px canvas with an 824 px body centered at
+    (100, 100), continuous corners of radius 185.4, and the remaining margin left transparent so
+    the icon sits at the same optical size as system app and folder icons. The drop shadow is added
+    by scripts/render-icon.swift, because AppKit's SVG renderer ignores SVG filters.
+  -->
   <defs>
     <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#405FF5"/>
       <stop offset="0.52" stop-color="#5853F3"/>
       <stop offset="1" stop-color="#7445EE"/>
     </linearGradient>
-    <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%">
-      <feDropShadow dx="0" dy="28" stdDeviation="34" flood-color="#1A0B54" flood-opacity="0.42"/>
-    </filter>
   </defs>
 
-  <rect x="54" y="54" width="916" height="916" rx="218" fill="url(#background)"/>
-  <g filter="url(#shadow)">
-    <rect x="354" y="290" width="316" height="36" rx="18" fill="#FFFFFF"/>
-    <rect x="318" y="344" width="388" height="36" rx="18" fill="#FFFFFF"/>
-    <rect x="278" y="410" width="468" height="330" rx="92" fill="#FFFFFF"/>
+  <path d="M383.41 100 L640.59 100 C722.19 100 763 100 806.92 113.89 C854.88 130.28 893.72 169.12 910.11 217.08 C924 261 924 301.81 924 383.41 L924 640.59 C924 722.19 924 763 910.11 806.92 C893.72 854.88 854.88 893.72 806.92 910.11 C763 924 722.19 924 640.59 924 L383.41 924 C301.81 924 261 924 217.08 910.11 C169.12 893.72 130.28 854.88 113.89 806.92 C100 763 100 722.19 100 640.59 L100 383.41 C100 301.81 100 261 113.89 217.08 C130.28 169.12 169.12 130.28 217.08 113.89 C261 100 301.81 100 383.41 100 Z" fill="url(#background)"/>
+  <rect x="369.9" y="312.3" width="284.3" height="32.4" rx="16.2" fill="#FFFFFF"/>
+  <rect x="337.5" y="360.9" width="349" height="32.4" rx="16.2" fill="#FFFFFF"/>
+  <rect x="301.5" y="420.2" width="421" height="296.9" rx="82.8" fill="#FFFFFF"/>
 
-    <path d="M560 470 L580 550 L660 570 L580 590 L560 670 L540 590 L460 570 L540 550 Z" fill="#5147D9"/>
-    <path d="M400 590 L412 628 L450 640 L412 652 L400 690 L388 652 L350 640 L388 628 Z" fill="#5147D9"/>
-  </g>
+  <path d="M555.2 474.2 L573.2 546.2 L645.1 564.2 L573.2 582.2 L555.2 654.1 L537.2 582.2 L465.2 564.2 L537.2 546.2 Z" fill="#5147D9"/>
+  <path d="M411.2 582.2 L422 616.3 L456.2 627.1 L422 637.9 L411.2 672.1 L400.5 637.9 L366.3 627.1 L400.5 616.3 Z" fill="#5147D9"/>
 </svg>

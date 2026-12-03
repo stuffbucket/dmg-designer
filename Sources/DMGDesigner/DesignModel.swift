@@ -64,7 +64,7 @@ enum WorkspaceWebURL {
 }
 
 enum BackgroundStyle: String, Codable, CaseIterable, Identifiable, Sendable {
-    case blueprint
+    case paper
     case glass
     case aurora
     case editorial
@@ -74,7 +74,7 @@ enum BackgroundStyle: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var displayName: String {
         switch self {
-        case .blueprint: "Blueprint"
+        case .paper: "Paper"
         case .glass: "Glass"
         case .aurora: "Aurora"
         case .editorial: "Editorial"
@@ -83,21 +83,6 @@ enum BackgroundStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum LabelBackdropStyle: String, Codable, CaseIterable, Identifiable, Sendable {
-    case none
-    case pill
-    case plate
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .none: "None"
-        case .pill: "Pill"
-        case .plate: "Plate"
-        }
-    }
-}
 
 enum ImageScaleMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case fill, fit, crop, tile
@@ -269,7 +254,6 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
     var labelTextHex: String = "1F2024"
     /// Automatic colors adapt to the effective Finder background; a color-picker edit makes this false.
     var labelTextColorIsAutomatic: Bool = true
-    var labelBackdrop: LabelBackdropStyle = .none
     var labelBackdropHex: String = "FFFFFF"
     var fontFamily: String = "System"
     var fontWeight: TextWeight = .semibold
@@ -298,7 +282,7 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, label, x, y, sourcePath, customIconPath, imageScaleMode
-        case labelTextHex, labelTextColorIsAutomatic, labelBackdrop, labelBackdropHex, fontFamily, fontWeight
+        case labelTextHex, labelTextColorIsAutomatic, labelBackdropHex, fontFamily, fontWeight
         case fontSize, lineSpacing, letterSpacing, textAlignment, symbolName, width, height, isAspectRatioLocked
         case opacity, isVisible, blendMode, cornerRadius, rotation, isInstallInstruction
         case geometry, fills, stroke, templateRole
@@ -315,7 +299,6 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         imageScaleMode: ImageScaleMode = .fit,
         labelTextHex: String = "1F2024",
         labelTextColorIsAutomatic: Bool = true,
-        labelBackdrop: LabelBackdropStyle = .none,
         labelBackdropHex: String = "FFFFFF",
         fontFamily: String = "System",
         fontWeight: TextWeight = .semibold,
@@ -348,7 +331,6 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         self.imageScaleMode = imageScaleMode
         self.labelTextHex = labelTextHex
         self.labelTextColorIsAutomatic = labelTextColorIsAutomatic
-        self.labelBackdrop = labelBackdrop
         self.labelBackdropHex = labelBackdropHex
         self.fontFamily = fontFamily
         self.fontWeight = fontWeight
@@ -385,7 +367,6 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         labelTextHex = try values.decodeIfPresent(String.self, forKey: .labelTextHex) ?? "1F2024"
         labelTextColorIsAutomatic = try values.decodeIfPresent(Bool.self, forKey: .labelTextColorIsAutomatic)
             ?? ["1F2024", "FFFFFF"].contains(labelTextHex.uppercased())
-        labelBackdrop = try values.decodeIfPresent(LabelBackdropStyle.self, forKey: .labelBackdrop) ?? .none
         labelBackdropHex = try values.decodeIfPresent(String.self, forKey: .labelBackdropHex) ?? "FFFFFF"
         fontFamily = try values.decodeIfPresent(String.self, forKey: .fontFamily) ?? "System"
         fontWeight = try values.decodeIfPresent(TextWeight.self, forKey: .fontWeight) ?? .semibold
@@ -455,6 +436,14 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         Self.defaultStroke(for: id)
     }
 
+    /// Finder draws an item's label itself, always in dark text. A Finder-managed item's `fills` paint
+    /// a plate behind that label, which export draws into the Finder background; the plate is part
+    /// of the item, not a separate layer.
+    var hasLabelPlate: Bool {
+        guard !kind.isArtwork, let fills else { return false }
+        return !fills.isVisuallyEmpty
+    }
+
     /// Idempotently fills in default paints and the install-instruction role. Existing values win.
     mutating func initializeDefaultFillsIfNeeded() {
         if templateRole == nil, isInstallInstruction { templateRole = .installInstruction }
@@ -489,11 +478,11 @@ struct DesignTemplate: Identifiable, Sendable {
     let items: [CanvasItem]
     /// Layer order over `items`, front-to-back, with the Finder Background pinned last.
     let layerTree: LayerTree
-
-    /// The template's Finder background: its generated artwork plus grain for every style but Minimal.
-    var finderBackgroundFills: PaintStack {
-        DesignDocument.templateFinderBackgroundFills(style: style, accentHex: accentHex)
-    }
+    /// The template's Finder background. Generated templates use their style's artwork plus grain
+    /// (`DesignDocument.templateFinderBackgroundFills`); photo templates use an image fill.
+    let finderBackgroundFills: PaintStack
+    /// Credit for a photo template's picture, shown on its gallery card.
+    let photoCredit: PhotoCredit?
 }
 
 @Observable
@@ -611,7 +600,7 @@ final class DesignDocument {
                     .isEmpty {
             issues.append("Replace or hide unsupported or missing Finder background fills before exporting.")
         }
-        for item in items where item.isVisible && item.kind.isArtwork {
+        for item in items where item.isVisible && (item.kind.isArtwork || item.hasLabelPlate) {
             let isClosed = item.geometry?.isClosed ?? (item.kind != .path)
             let owner = PaintOwner(canvasItemKind: item.kind, isClosedGeometry: isClosed)
             let fill = item.fills ?? .empty
@@ -715,6 +704,10 @@ final class DesignDocument {
             }
             items[index].x = templateItem.x
             items[index].y = templateItem.y
+            if !templateItem.kind.isArtwork {
+                // Label plates belong to the template's background, like its arrow color.
+                items[index].fills = templateItem.fills
+            }
             if templateItem.kind == .path, items[index].kind == .path {
                 items[index].width = templateItem.width
                 items[index].height = templateItem.height
@@ -735,6 +728,11 @@ final class DesignDocument {
                 items[index].textAlignment = templateItem.textAlignment
                 items[index].labelTextHex = templateItem.labelTextHex
                 items[index].opacity = templateItem.opacity
+                // Text colors a template provided follow the new template's palette; picked colors stay.
+                if let fills = templateItem.fills, hasTemplateTextColor(items[index]) {
+                    items[index].fills = fills
+                    items[index].labelTextColorIsAutomatic = templateItem.labelTextColorIsAutomatic
+                }
             }
         }
         // Unedited template text the new template doesn't use would only collide with its layout.
@@ -755,6 +753,17 @@ final class DesignDocument {
         if templateItem.label == template.volumeName { return volumeName }
         if templateItem.label == template.volumeName.uppercased() { return volumeName.uppercased() }
         return templateItem.label
+    }
+
+    /// True while a template text layer's color is automatic or still one a template gave that role
+    /// (such as a photo template's fixed white), so a template switch may recolor it.
+    private func hasTemplateTextColor(_ item: CanvasItem) -> Bool {
+        guard let fills = item.fills else { return true }
+        if fills.soleAutomaticContrast != nil { return true }
+        let colors = fills.paints.map(\.content)
+        return TemplateCatalog.templates.contains { template in
+            template.items.contains { $0.templateRole == item.templateRole && $0.fills?.paints.map(\.content) == colors }
+        }
     }
 
     /// True while a template text layer still shows template-provided text, so template switches and
@@ -852,7 +861,7 @@ final class DesignDocument {
                 id: PaintIdentity.derivedID(from: owner, component: "fill.0")
             )
         ]
-        if style != .minimal {
+        if style != .minimal && style != .paper {
             paints.append(.generated(
                 .grain(),
                 id: PaintIdentity.derivedID(from: owner, component: "fill.grain"),
@@ -975,6 +984,15 @@ final class DesignDocument {
     }
 }
 
+private extension PaintStack {
+    /// The automatic-contrast color of a stack that is exactly one such paint, as template text uses.
+    var soleAutomaticContrast: AutomaticContrastColor? {
+        guard paints.count == 1, case .solid(let solid) = paints[0].content,
+              case .automaticContrast(let automatic) = solid.color else { return nil }
+        return automatic
+    }
+}
+
 /// The persisted design schema. Only the current schema loads; older designs are rejected rather
 /// than migrated.
 enum DesignSchema {
@@ -986,6 +1004,8 @@ enum DesignSchema {
         case newerSchema(found: Int, supported: Int)
         case olderSchema(found: Int, supported: Int)
         case invalidSchema(Int)
+        /// A template style this version no longer includes, such as the retired "blueprint".
+        case unknownTemplateStyle(String)
 
         var errorDescription: String? {
             switch self {
@@ -995,6 +1015,8 @@ enum DesignSchema {
                 "This design was saved by an older version of DMG Studio (schema \(found)) and can no longer be opened; this version supports schema \(supported) only."
             case .invalidSchema(let version):
                 "This design has an invalid schema version (\(version))."
+            case .unknownTemplateStyle(let style):
+                "This design uses the \u{201C}\(style)\u{201D} template style, which this version of DMG Studio no longer includes."
             }
         }
     }
@@ -1045,13 +1067,20 @@ struct DesignConfiguration: Codable, Equatable, Sendable {
     /// Editor-only; omitted from exports that exclude editor assets.
     var workspaceArtboardFills: PaintStack? = nil
 
-    private struct SchemaProbe: Decodable { var schemaVersion: Int }
+    private struct SchemaProbe: Decodable {
+        var schemaVersion: Int
+        var style: String?
+    }
 
-    /// Decodes a saved design, checking the schema version first so unsupported designs fail with a
-    /// clear compatibility error instead of a missing-key decoding error.
+    /// Decodes a saved design, checking the schema version and template style first so unsupported
+    /// designs fail with a clear compatibility error instead of a generic decoding error. A retired
+    /// style is rejected rather than silently remapped to another template.
     static func decode(from data: Data) throws -> DesignConfiguration {
         let probe = try JSONDecoder().decode(SchemaProbe.self, from: data)
         try DesignSchema.checkCompatibility(probe.schemaVersion)
+        if let style = probe.style, BackgroundStyle(rawValue: style) == nil {
+            throw DesignSchema.CompatibilityError.unknownTemplateStyle(style)
+        }
         return try JSONDecoder().decode(DesignConfiguration.self, from: data)
     }
 }

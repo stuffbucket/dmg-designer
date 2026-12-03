@@ -126,13 +126,15 @@ enum FinderBackgroundContrast {
             return colorHex
         case .template:
             switch style {
-            case .blueprint: return horizontal < 0.36 ? "4E7BFB" : "F2F2ED"
+            case .paper:
+                return PaperSheetArtwork.sheetRect(width: width, height: height).contains(CGPoint(x: x, y: y))
+                    ? "F5F5F6" : "E4E4E7"
             case .glass:
                 return AccessibleContrast.interpolatedHex(colors: ["143061", "2E89BD", "87D1E3"], amount: amount)
             case .aurora:
                 return AccessibleContrast.interpolatedHex(colors: ["140838", "2E1261", "084057"], amount: amount)
             case .editorial: return "F2E8D4"
-            case .minimal: return AccessibleContrast.interpolatedHex(colors: ["FFFFFF", "F0F2F7"], amount: vertical)
+            case .minimal: return "FFFFFF"
             }
         }
     }

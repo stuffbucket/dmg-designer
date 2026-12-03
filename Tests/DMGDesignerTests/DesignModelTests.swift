@@ -99,6 +99,8 @@ final class DesignModelTests: XCTestCase {
             "workspaceArtboardAssetPath", "workspaceArtboardScaleMode", "workspaceArtboardWebURL",
         ]
         for key in removedKeys { XCTAssertNil(object[key], key) }
+        let encodedItemsForRemovedKeys = try XCTUnwrap(object["items"] as? [[String: Any]])
+        XCTAssertTrue(encodedItemsForRemovedKeys.allSatisfy { $0["labelBackdrop"] == nil })
         let encodedItems = try XCTUnwrap(object["items"] as? [[String: Any]])
         XCTAssertTrue(encodedItems.allSatisfy { $0["zIndex"] == nil })
 
@@ -199,6 +201,111 @@ final class DesignModelTests: XCTestCase {
         XCTAssertEqual(document.restore(older), .olderSchema(found: 5, supported: DesignSchema.currentVersion))
         XCTAssertEqual(document.configuration, before)
         XCTAssertThrowsError(try document.restoreOrThrow(older))
+    }
+
+    func testRetiredTemplateStyleFailsClearlyInsteadOfRemapping() throws {
+        let source = DesignDocument(template: TemplateCatalog.templates[0])
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(source.configuration)) as? [String: Any]
+        )
+        object["style"] = "blueprint"
+        let data = try JSONSerialization.data(withJSONObject: object)
+
+        XCTAssertThrowsError(try DesignConfiguration.decode(from: data)) { error in
+            XCTAssertEqual(error as? DesignSchema.CompatibilityError, .unknownTemplateStyle("blueprint"))
+            XCTAssertTrue(error.localizedDescription.contains("no longer includes"))
+        }
+    }
+
+    func testPaperTemplateUsesCleanBackgroundAndSoftAutomaticText() throws {
+        let paper = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "paper" })
+        XCTAssertEqual(paper.style, .paper)
+        XCTAssertEqual(paper.finderBackgroundFills.paints.count, 1, "Paper has no grain overlay")
+        XCTAssertEqual(
+            FinderBackgroundContrast.approximateHex(
+                fills: paper.finderBackgroundFills, style: paper.style, x: 330, y: 344, width: 660, height: 400
+            ),
+            "F5F5F6"
+        )
+        let heading = try XCTUnwrap(paper.items.first { $0.templateRole == .heading })
+        XCTAssertTrue(heading.labelTextColorIsAutomatic)
+        guard case .solid(let solid) = try XCTUnwrap(heading.fills?.paints.first).content,
+              case .automaticContrast(let automatic) = solid.color else {
+            return XCTFail("Paper text should stay automatic")
+        }
+        XCTAssertEqual(automatic.darkColor.hex, "6E6E73")
+        XCTAssertEqual(automatic.resolved(against: PaintColor(red: 0xF5, green: 0xF5, blue: 0xF6)).hex, "6E6E73")
+        XCTAssertEqual(automatic.resolved(against: PaintColor(red: 0x14, green: 0x08, blue: 0x38)).hex, "FFFFFF")
+    }
+
+    func testPhotoTemplatesUseBundledImagesAsTheFinderBackground() throws {
+        for (id, photo) in [("desk", TemplateBackgroundImages.desk), ("light-trails", TemplateBackgroundImages.lightStreaks)] {
+            let filename = photo.filename
+            let template = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == id })
+            let images = template.finderBackgroundFills.paints.compactMap { paint -> ImageAssetPaint? in
+                guard case .image(let image) = paint.content else { return nil }
+                return image
+            }
+            let image = try XCTUnwrap(images.first, "\(id) paints its photo")
+            XCTAssertEqual(images.count, 1)
+            XCTAssertEqual(image.scaleMode, .fill)
+            XCTAssertEqual(image.asset.fileURL.lastPathComponent, filename)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: image.asset.path), "\(filename) is bundled")
+            XCTAssertEqual(template.photoCredit, photo.credit, "\(id) credits its photographer")
+            XCTAssertEqual(String(template.photoCredit?.attributedText.characters ?? []), photo.credit.text)
+        }
+        XCTAssertEqual(TemplateBackgroundImages.desk.credit.text, "Photo by Abdul Artega on Unsplash")
+        XCTAssertEqual(TemplateBackgroundImages.lightStreaks.credit.text, "Photo by Logan Voss on Unsplash")
+        XCTAssertTrue(TemplateCatalog.templates.filter { $0.id != "desk" && $0.id != "light-trails" }.allSatisfy { $0.photoCredit == nil })
+        XCTAssertEqual(TemplateCatalog.templates.last?.id, "minimal", "Blank Design starts from the last template")
+    }
+
+    func testLightTrailsPlatesFollowTemplateSwitches() throws {
+        let lightTrails = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "light-trails" })
+        let minimal = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "minimal" })
+        let document = DesignDocument(template: minimal)
+        XCTAssertFalse(document.items.contains(where: \.hasLabelPlate))
+
+        document.applyTemplate(lightTrails)
+        let finderItems = document.items.filter { !$0.kind.isArtwork }
+        XCTAssertEqual(finderItems.count, 2)
+        XCTAssertTrue(finderItems.allSatisfy(\.hasLabelPlate), "Light Trails plates both Finder labels")
+        XCTAssertEqual(document.finderBackgroundFills, lightTrails.finderBackgroundFills)
+
+        document.applyTemplate(minimal)
+        XCTAssertFalse(document.items.contains(where: \.hasLabelPlate))
+    }
+
+    func testSwitchingTemplatesAdoptsAutomaticTextPaletteButKeepsPickedColors() throws {
+        let paper = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "paper" })
+        let minimal = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "minimal" })
+        let document = DesignDocument(template: minimal)
+
+        document.applyTemplate(paper)
+        let instruction = try XCTUnwrap(document.items.first { $0.templateRole == .installInstruction })
+        XCTAssertEqual(
+            instruction.fills?.paints.first?.content,
+            paper.items.first { $0.templateRole == .installInstruction }?.fills?.paints.first?.content
+        )
+
+        let index = try XCTUnwrap(document.items.firstIndex { $0.templateRole == .installInstruction })
+        document.items[index].fills = .solid(hex: "FF0000")
+        document.applyTemplate(minimal)
+        let kept = try XCTUnwrap(document.items.first { $0.templateRole == .installInstruction })
+        XCTAssertEqual(kept.fills?.paints.first?.content, PaintStack.solid(hex: "FF0000").paints.first?.content)
+    }
+
+    func testSwitchingFromLightTrailsToDeskRecolorsTheWhiteTemplateText() throws {
+        let lightTrails = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "light-trails" })
+        let desk = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "desk" })
+        let document = DesignDocument(template: lightTrails)
+
+        document.applyTemplate(desk)
+        for role in [LayerTemplateRole.heading, .installInstruction] {
+            let item = try XCTUnwrap(document.items.first { $0.templateRole == role })
+            let expected = try XCTUnwrap(desk.items.first { $0.templateRole == role })
+            XCTAssertEqual(item.fills?.paints.map(\.content), expected.fills?.paints.map(\.content), "\(role) takes Desk's dark text")
+        }
     }
 
     func testSchemaGuardAcceptsOnlyCurrentVersion() {
@@ -354,8 +461,8 @@ final class DesignModelTests: XCTestCase {
                 XCTAssertTrue(template.layerTree.leavesBackToFront.contains(.layer(item.id)), template.id)
             }
         }
-        let blueprint = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "blueprint" })
-        XCTAssertEqual(blueprint.items.first { $0.templateRole == .heading }?.label, blueprint.volumeName)
+        let paper = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "paper" })
+        XCTAssertEqual(paper.items.first { $0.templateRole == .heading }?.label, paper.volumeName)
         let editorial = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "editorial" })
         XCTAssertEqual(editorial.items.first { $0.templateRole == .heading }?.label, editorial.volumeName.uppercased())
     }
@@ -363,7 +470,7 @@ final class DesignModelTests: XCTestCase {
     func testSwitchingTemplatesReplacesUneditedTemplateTextWithoutOverlap() throws {
         let glass = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "glass" })
         let aurora = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "aurora" })
-        let blueprint = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "blueprint" })
+        let paper = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "paper" })
         let document = DesignDocument(template: glass)
 
         document.applyTemplate(aurora)
@@ -371,7 +478,7 @@ final class DesignModelTests: XCTestCase {
         XCTAssertEqual(instructions.map(\.label), ["MOVE TO APPLICATIONS"])
         XCTAssertEqual(instructions.first?.y, aurora.items.first { $0.templateRole == .installInstruction }?.y)
 
-        document.applyTemplate(blueprint)
+        document.applyTemplate(paper)
         XCTAssertEqual(document.items.filter { $0.templateRole == .heading }.map(\.label), [document.volumeName])
         XCTAssertEqual(document.items.filter { $0.templateRole == .tagline }.count, 1)
 
@@ -383,9 +490,9 @@ final class DesignModelTests: XCTestCase {
     }
 
     func testSwitchingTemplatesKeepsEditedTemplateText() throws {
-        let blueprint = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "blueprint" })
+        let paper = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "paper" })
         let minimal = try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "minimal" })
-        let document = DesignDocument(template: blueprint)
+        let document = DesignDocument(template: paper)
         let headingIndex = try XCTUnwrap(document.items.firstIndex { $0.templateRole == .heading })
         document.items[headingIndex].label = "Welcome"
         let instructionIndex = try XCTUnwrap(document.items.firstIndex { $0.templateRole == .installInstruction })
@@ -565,11 +672,57 @@ final class DesignModelTests: XCTestCase {
 
         for item in document.items where item.kind == .application || item.kind == .applicationsLink {
             let exported = try XCTUnwrap(exportedItems.first { $0["id"] as? String == item.id.uuidString })
-            let offset = FinderItemLayout.iconCenterOffset(textSize: document.textSize, backdrop: item.labelBackdrop)
+            let offset = FinderItemLayout.iconCenterOffset(textSize: document.textSize)
             XCTAssertGreaterThan(offset, 0)
             XCTAssertEqual(try XCTUnwrap(exported["x"] as? Double), item.x)
             XCTAssertEqual(try XCTUnwrap(exported["y"] as? Double), item.y - offset, accuracy: 0.001)
         }
+    }
+
+    func testFinderItemFillPaintsALabelPlateWithoutAddingALayer() throws {
+        let document = DesignDocument(template: try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "minimal" }))
+        let index = try XCTUnwrap(document.items.firstIndex { $0.kind == .applicationsLink })
+        XCTAssertFalse(document.items[index].hasLabelPlate)
+        XCTAssertNil(document.items[index].defaultFills)
+        let capabilities = PaintOwner.finderManagedItem.capabilities
+        XCTAssertTrue(capabilities.fill.isSupported)
+        XCTAssertFalse(capabilities.stroke.isSupported)
+
+        let layerCount = document.layerTree.leavesBackToFront.count
+        document.items[index].fills = PaintStack([.solid(hex: "FFFFFF", id: UUID())])
+        XCTAssertTrue(document.items[index].hasLabelPlate)
+        document.normalizeLayerTree()
+        XCTAssertEqual(document.layerTree.leavesBackToFront.count, layerCount)
+
+        document.items[index].fills = .empty
+        XCTAssertFalse(document.items[index].hasLabelPlate)
+    }
+
+    @MainActor
+    func testExportedBackgroundDrawsLabelPlateUnderFinderLabel() throws {
+        let document = DesignDocument(template: try XCTUnwrap(TemplateCatalog.templates.first { $0.id == "minimal" }))
+        let index = try XCTUnwrap(document.items.firstIndex { $0.kind == .applicationsLink })
+        document.items[index].fills = PaintStack([.solid(hex: "FF0000", id: UUID())])
+        let item = document.items[index]
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let packageURL = root.appendingPathComponent("Plate.dmgstudio")
+
+        try ProjectBridge.save(document.configuration, to: packageURL)
+        let pngURL = packageURL.appendingPathComponent("Assets/Background/Rendered/background.png")
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: pngURL)))
+        let scale = Double(bitmap.pixelsWide) / document.canvasWidth
+
+        // The plate is centered on the label, below the icon; export leaves the label text to Finder.
+        let iconCenterY = item.y - FinderItemLayout.iconCenterOffset(textSize: document.textSize)
+        let labelCenterY = iconCenterY + document.iconSize / 2 + Double(FinderItemLayout.iconLabelSpacing)
+            + Double(FinderItemLayout.labelHeight(textSize: document.textSize)) / 2
+        let plate = try XCTUnwrap(bitmap.colorAt(x: Int(item.x * scale), y: Int(labelCenterY * scale))?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(plate.redComponent, 0.9)
+        XCTAssertLessThan(plate.greenComponent, 0.1)
+        let icon = try XCTUnwrap(bitmap.colorAt(x: Int(item.x * scale), y: Int(iconCenterY * scale))?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(icon.greenComponent, 0.5, "export must not draw the Finder icon")
     }
 
     @MainActor

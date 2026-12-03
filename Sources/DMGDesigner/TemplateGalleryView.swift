@@ -77,13 +77,16 @@ private struct TemplateCard: View {
     let action: () -> Void
     @State private var isHovering = false
 
+    private static let previewHeight: CGFloat = 190
+    private static let previewPadding: CGFloat = 16
+
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 0) {
                 MiniFinderPreview(template: template)
                     .allowsHitTesting(false)
-                    .frame(height: 190)
-                    .padding(16)
+                    .frame(height: Self.previewHeight)
+                    .padding(Self.previewPadding)
                     .background(Color.black.opacity(0.035))
 
                 VStack(alignment: .leading, spacing: 7) {
@@ -111,6 +114,21 @@ private struct TemplateCard: View {
             .scaleEffect(isHovering ? 1.012 : 1)
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .top) {
+            // Outside the button so its links take the click; it sits in the band under the preview.
+            if let credit = template.photoCredit {
+                Text(credit.attributedText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, Self.previewPadding)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .frame(height: Self.previewPadding)
+                    .padding(.top, Self.previewHeight + Self.previewPadding)
+                    .scaleEffect(isHovering ? 1.012 : 1)
+                    .help(credit.text)
+            }
+        }
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.16)) { isHovering = hovering }
         }

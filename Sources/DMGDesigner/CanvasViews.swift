@@ -186,10 +186,7 @@ struct FinderWindowPreview: View {
         if item.kind.isArtwork {
             return CGSize(width: max(item.width, 24) + 12, height: max(item.height, 24) + 12)
         }
-        return CGSize(
-            width: (item.width > 0 ? item.width : iconSize) + 48,
-            height: (item.height > 0 ? item.height : iconSize) + textSize + 34
-        )
+        return FinderItemLayout.frameSize(for: item, iconSize: iconSize, textSize: textSize)
     }
 
     private func updatePlacementCursor(at location: CGPoint?) {
@@ -485,23 +482,32 @@ private struct HandleOverlay: View {
 /// exports shift by `iconCenterOffset` to land icons where the design shows them.
 enum FinderItemLayout {
     static let iconLabelSpacing: CGFloat = 7
+    /// Finder draws icon labels in dark text on every custom background, whatever its color.
+    static let labelTextHex = "000000"
+    static let labelHorizontalPadding: CGFloat = 3
+    static let labelVerticalPadding: CGFloat = 1
+    /// How far a label plate extends past the label's padded text. The plate is drawn outward, so
+    /// adding one never moves the icon or label, just as it can't move Finder's.
+    static let plateHorizontalOutset: CGFloat = 7
+    static let plateVerticalOutset: CGFloat = 4
+    static let plateCornerRadius: CGFloat = 6
 
-    static func labelVerticalPadding(_ backdrop: LabelBackdropStyle) -> CGFloat {
-        switch backdrop {
-        case .none: 1
-        case .pill: 4
-        case .plate: 5
-        }
+    static func labelHeight(textSize: Double) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: textSize, weight: .medium)
+        return NSLayoutManager().defaultLineHeight(for: font) + 2 * labelVerticalPadding
     }
 
-    static func labelHeight(textSize: Double, backdrop: LabelBackdropStyle) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: textSize, weight: .medium)
-        return NSLayoutManager().defaultLineHeight(for: font) + 2 * labelVerticalPadding(backdrop)
+    /// The frame the canvas gives a Finder item, centered on its position.
+    static func frameSize(for item: CanvasItem, iconSize: Double, textSize: Double) -> CGSize {
+        CGSize(
+            width: (item.width > 0 ? item.width : iconSize) + 48,
+            height: (item.height > 0 ? item.height : iconSize) + textSize + 34
+        )
     }
 
     /// Distance from the item's position (the stack's center) up to the icon's center.
-    static func iconCenterOffset(textSize: Double, backdrop: LabelBackdropStyle) -> Double {
-        Double((iconLabelSpacing + labelHeight(textSize: textSize, backdrop: backdrop)) / 2)
+    static func iconCenterOffset(textSize: Double) -> Double {
+        Double((iconLabelSpacing + labelHeight(textSize: textSize)) / 2)
     }
 }
 
@@ -516,6 +522,9 @@ struct InstallerItemView: View {
     var editingTextDraft: String? = nil
     var onUpdateTextDraft: ((String) -> Void)? = nil
     var onFinishTextEditing: (() -> Void)? = nil
+    /// Export mode for Finder items: lays the item out exactly as the canvas does but draws only its
+    /// label plate, because Finder itself draws the icon and label over the exported background.
+    var drawsOnlyLabelPlate = false
 
     var body: some View {
         Group {
@@ -526,9 +535,11 @@ struct InstallerItemView: View {
                     .overlay(selectionBorder)
             } else {
                 VStack(spacing: FinderItemLayout.iconLabelSpacing) {
-                    icon
-                        .frame(width: item.width > 0 ? item.width : size, height: item.height > 0 ? item.height : size)
-                        .clipShape(RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous))
+                    Group {
+                        if drawsOnlyLabelPlate { Color.clear } else { icon }
+                    }
+                    .frame(width: item.width > 0 ? item.width : size, height: item.height > 0 ? item.height : size)
+                    .clipShape(RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous))
                     itemLabel
                 }
                 .padding(8)
@@ -553,22 +564,19 @@ struct InstallerItemView: View {
             .font(.system(size: textSize, weight: .medium))
             .lineLimit(1)
             .minimumScaleFactor(0.75)
-            .foregroundStyle(Color(hex: labelForegroundHex))
+            .foregroundStyle(drawsOnlyLabelPlate ? Color.clear : Color(hex: FinderItemLayout.labelTextHex))
 
-        switch item.labelBackdrop {
-        case .none:
-            label.padding(.horizontal, 3).padding(.vertical, FinderItemLayout.labelVerticalPadding(.none))
-        case .pill:
-            label
-                .padding(.horizontal, 10)
-                .padding(.vertical, FinderItemLayout.labelVerticalPadding(.pill))
-                .background(Color(hex: item.labelBackdropHex).opacity(0.88), in: Capsule())
-        case .plate:
-            label
-                .padding(.horizontal, 10)
-                .padding(.vertical, FinderItemLayout.labelVerticalPadding(.plate))
-                .background(Color(hex: item.labelBackdropHex).opacity(0.88), in: RoundedRectangle(cornerRadius: 6))
-        }
+        label
+            .padding(.horizontal, FinderItemLayout.labelHorizontalPadding)
+            .padding(.vertical, FinderItemLayout.labelVerticalPadding)
+            .background {
+                if item.hasLabelPlate, let fills = item.fills {
+                    FillStackView(stack: fills)
+                        .clipShape(RoundedRectangle(cornerRadius: FinderItemLayout.plateCornerRadius, style: .continuous))
+                        .padding(.horizontal, -FinderItemLayout.plateHorizontalOutset)
+                        .padding(.vertical, -FinderItemLayout.plateVerticalOutset)
+                }
+            }
     }
 
     @ViewBuilder
@@ -679,18 +687,9 @@ struct InstallerItemView: View {
         }
     }
 
-    private var effectiveLabelBackgroundHex: String {
-        guard item.labelBackdrop != .none else { return backgroundHex }
-        return AccessibleContrast.blendedHex(
-            foregroundHex: item.labelBackdropHex,
-            over: backgroundHex,
-            alpha: 0.88
-        )
-    }
-
     private var labelForegroundHex: String {
         guard item.labelTextColorIsAutomatic else { return item.labelTextHex }
-        return AccessibleContrast.foregroundHex(backgroundHex: effectiveLabelBackgroundHex)
+        return AccessibleContrast.foregroundHex(backgroundHex: backgroundHex)
     }
 
     private var boundaryHex: String {
@@ -707,45 +706,20 @@ struct InstallerItemView: View {
                     .interpolation(.high)
                     .scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous))
-                    .shadow(color: .black.opacity(0.22), radius: 7, y: 4)
             } else if item.sourcePath == nil {
-                RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(red: 0.21, green: 0.34, blue: 0.95), Color(red: 0.49, green: 0.29, blue: 0.96)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay {
-                        Image(systemName: "sparkles.rectangle.stack.fill")
-                            .font(.system(size: size * 0.42, weight: .semibold))
-                            .foregroundStyle(Color(hex: AccessibleContrast.lightForegroundHex))
-                    }
-                    .shadow(color: .black.opacity(0.22), radius: 7, y: 4)
-                    .accessibilityLabel("Application not selected")
+                PlaceholderApplicationIcon(
+                    glyphWeight: .semibold,
+                    glyphColor: Color(hex: AccessibleContrast.lightForegroundHex)
+                )
+                .accessibilityLabel("Application not selected")
             } else {
-                RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(red: 0.21, green: 0.34, blue: 0.95), Color(red: 0.49, green: 0.29, blue: 0.96)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay {
-                        Image(systemName: "sparkles.rectangle.stack.fill")
-                            .font(.system(size: size * 0.42, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.94))
-                    }
-                    .shadow(color: .black.opacity(0.22), radius: 7, y: 4)
+                PlaceholderApplicationIcon(glyphWeight: .medium, glyphColor: .white.opacity(0.94))
             }
         case .applicationsLink:
             Image(nsImage: NSWorkspace.shared.icon(forFile: "/Applications"))
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
-                .shadow(color: .black.opacity(0.2), radius: 5, y: 3)
         case .file, .folder, .symlink:
             if let appIcon {
                 Image(nsImage: appIcon)
@@ -762,6 +736,46 @@ struct InstallerItemView: View {
             }
         case .image, .text, .symbol, .shape, .path:
             EmptyView()
+        }
+    }
+}
+
+/// The canvas stand-in for an application icon, drawn on the macOS app icon grid exactly like
+/// `Resources/AppIcon.svg`: an 824/1024 body centered in the icon frame, continuous corners of
+/// 185.4/824, and the system icon drop shadow inside the transparent margin. Real icons (and the
+/// Applications folder beside this one) leave the same margin, so the placeholder reads at the
+/// same optical size and weight instead of filling its frame edge to edge.
+private struct PlaceholderApplicationIcon: View {
+    static let bodyFraction: CGFloat = 824.0 / 1024.0
+    static let cornerFraction: CGFloat = 185.4 / 824.0
+
+    let glyphWeight: Font.Weight
+    let glyphColor: Color
+
+    var body: some View {
+        GeometryReader { proxy in
+            let canvas = min(proxy.size.width, proxy.size.height)
+            let side = canvas * Self.bodyFraction
+            RoundedRectangle(cornerRadius: side * Self.cornerFraction, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color(hex: "405FF5"), location: 0),
+                            .init(color: Color(hex: "5853F3"), location: 0.52),
+                            .init(color: Color(hex: "7445EE"), location: 1),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay {
+                    Image(systemName: "sparkles.rectangle.stack.fill")
+                        .font(.system(size: side * 0.42, weight: glyphWeight))
+                        .foregroundStyle(glyphColor)
+                }
+                .frame(width: side, height: side)
+                .shadow(color: .black.opacity(0.25), radius: canvas * 16 / 1024, y: canvas * 7 / 1024)
+                .frame(width: proxy.size.width, height: proxy.size.height)
         }
     }
 }
@@ -838,20 +852,6 @@ struct FinderBackgroundView: View {
 
     private var accent: Color { Color(hex: accentHex) }
 
-    private func generatedForeground(atX x: Double, y: Double, preferredHex: String? = nil) -> Color {
-        let background = FinderBackgroundContrast.approximateHex(
-            source: .template,
-            style: style,
-            colorHex: "FFFFFF",
-            gradientID: ArtboardGradient.defaultID,
-            x: x,
-            y: y,
-            width: canvasWidth,
-            height: canvasHeight
-        )
-        return Color(hex: AccessibleContrast.foregroundHex(backgroundHex: background, preferredHex: preferredHex))
-    }
-
     var body: some View {
         ZStack {
             base
@@ -863,8 +863,8 @@ struct FinderBackgroundView: View {
     @ViewBuilder
     private var base: some View {
         switch style {
-        case .blueprint:
-            Color(red: 0.95, green: 0.95, blue: 0.93)
+        case .paper:
+            LinearGradient(colors: [Color(hex: "E9E9EC"), Color(hex: "DFDFE3")], startPoint: .top, endPoint: .bottom)
         case .glass:
             LinearGradient(
                 colors: [Color(red: 0.08, green: 0.19, blue: 0.38), Color(red: 0.18, green: 0.54, blue: 0.74), Color(red: 0.53, green: 0.82, blue: 0.89)],
@@ -880,40 +880,15 @@ struct FinderBackgroundView: View {
         case .editorial:
             Color(red: 0.95, green: 0.91, blue: 0.83)
         case .minimal:
-            LinearGradient(colors: [.white, Color(red: 0.94, green: 0.95, blue: 0.97)], startPoint: .top, endPoint: .bottom)
+            Color.white
         }
     }
 
     @ViewBuilder
     private var artwork: some View {
         switch style {
-        case .blueprint:
-            HStack(spacing: 0) {
-                ZStack {
-                    accent
-                    EtchedBirdArtwork()
-                        .frame(width: 300, height: 430)
-                        .offset(x: -24, y: 28)
-                }
-                .frame(width: 232)
-                Rectangle().fill(.black.opacity(0.75)).frame(width: 2)
-                // Title and instruction rules; their text is editable template text layers.
-                ZStack(alignment: .topLeading) {
-                    Color.clear
-                    Rectangle().fill(generatedForeground(atX: 380, y: 69)).frame(height: 1)
-                        .overlay(alignment: .leading) {
-                            Diamond().fill(accent).frame(width: 12, height: 12)
-                        }
-                        .padding(.horizontal, 30)
-                        .offset(y: 69)
-                    if showInstruction {
-                        Rectangle().fill(generatedForeground(atX: 380, y: 368)).frame(height: 1)
-                            .padding(.horizontal, 30)
-                            .offset(y: 368)
-                    }
-                }
-                .frame(height: canvasHeight)
-            }
+        case .paper:
+            PaperSheetArtwork(canvasWidth: canvasWidth, canvasHeight: canvasHeight, showInstruction: showInstruction)
         case .glass:
             ZStack {
                 Circle().fill(.cyan.opacity(0.42)).frame(width: 280).blur(radius: 42).offset(x: 220, y: -130)
@@ -932,122 +907,103 @@ struct FinderBackgroundView: View {
                 Rectangle().fill(.black.opacity(0.68)).frame(width: 2, height: 205).offset(x: 622, y: 32)
             }
         case .minimal:
-            ZStack {
-                RoundedRectangle(cornerRadius: 28)
-                    .fill(.white.opacity(0.58))
-                    .frame(width: 520, height: 250)
-                    .overlay { RoundedRectangle(cornerRadius: 28).stroke(.black.opacity(0.06)) }
-            }
+            // Nothing but white: Minimal adds no artwork.
+            EmptyView()
         }
     }
 }
 
-struct EtchedBirdArtwork: View {
+/// Paper's artwork: a near-white sheet with a folded top-right corner on a soft gray desk, a rounded
+/// gray glyph that heads the title column, and rounded rules flanking the install instruction. The
+/// title, tagline, and instruction themselves are editable template text layers.
+struct PaperSheetArtwork: View {
+    let canvasWidth: Double
+    let canvasHeight: Double
+    let showInstruction: Bool
+
+    static let glyphGray = Color(hex: "B3B3B3")
+    static let ruleGray = Color(hex: "C8C8CC")
+    static let glyphSize: CGFloat = 42
+    static let contentInset: CGFloat = 34
+    static let ruleLength: CGFloat = 140
+
+    /// The sheet's frame, inset from the window edges so the gray desk frames it.
+    static func sheetRect(width: Double, height: Double) -> CGRect {
+        CGRect(x: 28, y: 22, width: max(0, width - 56), height: max(0, height - 44))
+    }
+
     var body: some View {
-        GeometryReader { proxy in
-            ZStack {
-                RavenSilhouette()
-                    .fill(Color.black.opacity(0.96))
-
-                Canvas { context, size in
-                    for index in 0..<58 {
-                        let y = CGFloat(index) * 8 - 30
-                        let offset = CGFloat((index * 19) % 42)
-                        var hatch = Path()
-                        hatch.move(to: CGPoint(x: -80 + offset, y: y + 48))
-                        hatch.addCurve(
-                            to: CGPoint(x: size.width + 70, y: y - 36),
-                            control1: CGPoint(x: size.width * 0.28, y: y + 18),
-                            control2: CGPoint(x: size.width * 0.72, y: y - 64)
-                        )
-                        context.stroke(
-                            hatch,
-                            with: .color(.white.opacity(index.isMultiple(of: 4) ? 0.95 : 0.7)),
-                            lineWidth: index.isMultiple(of: 5) ? 2.8 : 1.25
-                        )
-                    }
-                }
-                .mask { RavenSilhouette().padding(2) }
-
-                Canvas { context, size in
-                    let contours: [(CGPoint, CGPoint, CGPoint, CGPoint)] = [
-                        (CGPoint(x: size.width * 0.08, y: size.height * 0.78), CGPoint(x: size.width * 0.22, y: size.height * 0.58), CGPoint(x: size.width * 0.46, y: size.height * 0.52), CGPoint(x: size.width * 0.60, y: size.height * 0.68)),
-                        (CGPoint(x: size.width * 0.04, y: size.height * 0.87), CGPoint(x: size.width * 0.25, y: size.height * 0.70), CGPoint(x: size.width * 0.50, y: size.height * 0.70), CGPoint(x: size.width * 0.69, y: size.height * 0.87)),
-                        (CGPoint(x: size.width * 0.34, y: size.height * 0.43), CGPoint(x: size.width * 0.46, y: size.height * 0.32), CGPoint(x: size.width * 0.61, y: size.height * 0.31), CGPoint(x: size.width * 0.73, y: size.height * 0.38)),
-                        (CGPoint(x: size.width * 0.27, y: size.height * 0.50), CGPoint(x: size.width * 0.43, y: size.height * 0.43), CGPoint(x: size.width * 0.58, y: size.height * 0.45), CGPoint(x: size.width * 0.72, y: size.height * 0.54))
-                    ]
-                    for contour in contours {
-                        var feather = Path()
-                        feather.move(to: contour.0)
-                        feather.addCurve(to: contour.3, control1: contour.1, control2: contour.2)
-                        context.stroke(feather, with: .color(.white.opacity(0.92)), lineWidth: 3)
-                    }
-                }
-                .mask { RavenSilhouette().padding(2) }
-
-                Circle()
-                    .fill(.white)
-                    .frame(width: 16, height: 16)
-                    .overlay { Circle().fill(.black).frame(width: 6, height: 6) }
-                    .position(x: proxy.size.width * 0.70, y: proxy.size.height * 0.30)
+        let sheet = Self.sheetRect(width: canvasWidth, height: canvasHeight)
+        let fold = min(58, sheet.width / 3, sheet.height / 3)
+        let inset = Self.contentInset
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            FoldedSheetShape(fold: fold, cornerRadius: 14)
+                .fill(LinearGradient(
+                    colors: [Color(hex: "F1F1F2"), Color(hex: "F8F8F9")],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ))
+                .shadow(color: .black.opacity(0.10), radius: 0.6, y: 0.5)
+                .shadow(color: .black.opacity(0.08), radius: 14, y: 6)
+                .frame(width: sheet.width, height: sheet.height)
+                .offset(x: sheet.minX, y: sheet.minY)
+            FoldFlapShape()
+                .fill(LinearGradient(
+                    colors: [.white, Color(hex: "E4E4E7")],
+                    startPoint: .bottomLeading,
+                    endPoint: .topTrailing
+                ))
+                .shadow(color: .black.opacity(0.15), radius: 5, x: -1.5, y: 2.5)
+                .frame(width: fold, height: fold)
+                .offset(x: sheet.maxX - fold, y: sheet.minY)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Self.glyphGray)
+                .frame(width: Self.glyphSize, height: Self.glyphSize)
+                .offset(x: sheet.minX + inset, y: sheet.minY + 32)
+            if showInstruction {
+                Capsule().fill(Self.ruleGray)
+                    .frame(width: Self.ruleLength, height: 6)
+                    .offset(x: sheet.minX + inset, y: sheet.maxY - inset - 3)
+                Capsule().fill(Self.ruleGray)
+                    .frame(width: Self.ruleLength, height: 6)
+                    .offset(x: sheet.maxX - inset - Self.ruleLength, y: sheet.maxY - inset - 3)
             }
         }
+        .frame(width: canvasWidth, height: canvasHeight, alignment: .topLeading)
     }
 }
 
-struct RavenSilhouette: Shape {
+/// A rounded sheet whose top-right corner is cut along the fold diagonal.
+struct FoldedSheetShape: Shape {
+    let fold: CGFloat
+    let cornerRadius: CGFloat
+
     func path(in rect: CGRect) -> Path {
-        let w = rect.width
-        let h = rect.height
+        let crease: CGFloat = 3
         var path = Path()
-        path.move(to: CGPoint(x: -w * 0.06, y: h * 1.04))
-        path.addCurve(
-            to: CGPoint(x: w * 0.18, y: h * 0.48),
-            control1: CGPoint(x: w * 0.00, y: h * 0.82),
-            control2: CGPoint(x: w * 0.04, y: h * 0.58)
-        )
-        path.addCurve(
-            to: CGPoint(x: w * 0.49, y: h * 0.24),
-            control1: CGPoint(x: w * 0.27, y: h * 0.34),
-            control2: CGPoint(x: w * 0.37, y: h * 0.25)
-        )
-        path.addCurve(
-            to: CGPoint(x: w * 0.75, y: h * 0.24),
-            control1: CGPoint(x: w * 0.59, y: h * 0.18),
-            control2: CGPoint(x: w * 0.70, y: h * 0.19)
-        )
-        path.addCurve(
-            to: CGPoint(x: w * 0.84, y: h * 0.31),
-            control1: CGPoint(x: w * 0.80, y: h * 0.26),
-            control2: CGPoint(x: w * 0.82, y: h * 0.28)
-        )
-        path.addLine(to: CGPoint(x: w * 1.08, y: h * 0.35))
-        path.addQuadCurve(
-            to: CGPoint(x: w * 0.83, y: h * 0.41),
-            control: CGPoint(x: w * 0.96, y: h * 0.42)
-        )
-        path.addCurve(
-            to: CGPoint(x: w * 0.76, y: h * 0.53),
-            control1: CGPoint(x: w * 0.81, y: h * 0.45),
-            control2: CGPoint(x: w * 0.78, y: h * 0.49)
-        )
-        path.addCurve(
-            to: CGPoint(x: w * 0.89, y: h * 1.04),
-            control1: CGPoint(x: w * 0.90, y: h * 0.68),
-            control2: CGPoint(x: w * 0.94, y: h * 0.86)
-        )
+        path.move(to: CGPoint(x: rect.minX + cornerRadius, y: rect.minY))
+        path.addArc(tangent1End: CGPoint(x: rect.maxX - fold, y: rect.minY), tangent2End: CGPoint(x: rect.maxX, y: rect.minY + fold), radius: crease)
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY + fold), tangent2End: CGPoint(x: rect.maxX, y: rect.maxY), radius: crease)
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX, y: rect.maxY), radius: cornerRadius)
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX, y: rect.minY), radius: cornerRadius)
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: rect.maxX - fold, y: rect.minY), radius: cornerRadius)
         path.closeSubpath()
         return path
     }
 }
 
-struct Diamond: Shape {
+/// The folded-over corner flap: a right triangle whose square corner, softly rounded, points down-left.
+struct FoldFlapShape: Shape {
     func path(in rect: CGRect) -> Path {
+        let top = CGPoint(x: rect.minX, y: rect.minY)
+        let corner = CGPoint(x: rect.minX, y: rect.maxY)
+        let end = CGPoint(x: rect.maxX, y: rect.maxY)
         var path = Path()
-        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.move(to: CGPoint(x: rect.midX, y: rect.midY))
+        path.addArc(tangent1End: top, tangent2End: corner, radius: 3)
+        path.addArc(tangent1End: corner, tangent2End: end, radius: min(rect.width, rect.height) * 0.22)
+        path.addArc(tangent1End: end, tangent2End: top, radius: 3)
         path.closeSubpath()
         return path
     }

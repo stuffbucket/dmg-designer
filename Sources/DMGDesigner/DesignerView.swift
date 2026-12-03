@@ -111,7 +111,16 @@ private struct DesignerEditorContent: View {
             }
         }
         .background(WindowIdentityConfigurator(title: document.projectName, isEdited: document.isEdited))
-        .background(EscapeKeyMonitor(action: editor.selection.handleEscape))
+        .background(EditorKeyMonitor { event in
+            if event.keyCode == 53 {
+                editor.selection.handleEscape()
+                return true
+            }
+            guard let offset = CanvasNudge.offset(keyCode: event.keyCode, modifierFlags: event.modifierFlags) else {
+                return false
+            }
+            return editor.canvasInteraction.nudgeSelection(by: offset, isRepeat: event.isARepeat)
+        })
         .focusedSceneValue(
             \.editorCommandActions,
             EditorCommandActions(

@@ -17,6 +17,8 @@ final class CanvasInteractionController {
     private var dragOrigins: [UUID: CGPoint] = [:]
     private var gestureSnapshot: DesignConfiguration?
     private var resizeOrigin: CanvasItemFrame?
+    /// True after a nudge registered its undo step, so the held key's repeats can join it.
+    private var nudgeUndoIsOpen = false
 
     init(document: DesignDocument, mutations: DocumentMutationCoordinator) {
         self.document = document
@@ -103,6 +105,49 @@ final class CanvasInteractionController {
 
     static func snap(_ value: Double) -> Double {
         (value * 2).rounded() / 2
+    }
+
+    /// Moves the selected canvas items by `offset`, skipping items inside a locked group. A held key's
+    /// repeats extend the first press's undo step, so one Undo returns the whole hold. Returns false
+    /// when nothing movable is selected, so the key can go elsewhere.
+    @discardableResult
+    func nudgeSelection(by offset: CGVector, isRepeat: Bool = false) -> Bool {
+        let layerTree = document.layerTree
+        let indices = document.items.indices.filter { index in
+            let id = document.items[index].id
+            return document.selectedItemIDs.contains(id)
+                && !layerTree.isEffectivelyLocked(id, isLayerLocked: { _ in false })
+        }
+        guard !indices.isEmpty else {
+            nudgeUndoIsOpen = false
+            return false
+        }
+        let apply = { [document] in
+            for index in indices {
+                document.items[index].x = Self.nudged(
+                    document.items[index].x, by: offset.dx, within: 20...max(20, document.canvasWidth - 20)
+                )
+                document.items[index].y = Self.nudged(
+                    document.items[index].y, by: offset.dy, within: 20...max(20, document.canvasHeight - 20)
+                )
+            }
+        }
+        if isRepeat && nudgeUndoIsOpen {
+            apply()
+        } else {
+            mutations.perform("Move Items", apply)
+        }
+        nudgeUndoIsOpen = true
+        return true
+    }
+
+    /// Moves `value` by `delta`, keeping it within the same bounds a drag uses. A value already outside
+    /// them (set in the inspector) can still move back inward but not further out.
+    static func nudged(_ value: Double, by delta: Double, within bounds: ClosedRange<Double>) -> Double {
+        let moved = value + delta
+        if delta < 0 { return max(moved, min(value, bounds.lowerBound)) }
+        if delta > 0 { return min(moved, max(value, bounds.upperBound)) }
+        return value
     }
 
     static func resizedFrame(

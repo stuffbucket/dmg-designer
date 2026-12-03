@@ -47,10 +47,19 @@ for (name, pixels) in representations {
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
     NSGraphicsContext.current?.imageInterpolation = .high
+    // The system app icon drop shadow, measured from Apple's own Big Sur-style icons at 1024 px:
+    // black at about 25% opacity, 7 px down, 32 px blur. It falls inside the grid's transparent
+    // margin. AppKit's SVG renderer ignores SVG filters, so it is applied here.
+    let scale = CGFloat(pixels) / 1024
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.25)
+    shadow.shadowOffset = NSSize(width: 0, height: -7 * scale)
+    shadow.shadowBlurRadius = 32 * scale
+    shadow.set()
     source.draw(
         in: NSRect(x: 0, y: 0, width: pixels, height: pixels),
         from: .zero,
-        operation: .copy,
+        operation: .sourceOver,
         fraction: 1
     )
     NSGraphicsContext.restoreGraphicsState()

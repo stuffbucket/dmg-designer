@@ -4,7 +4,7 @@ A native macOS visual editor for designing polished drag-to-Applications disk im
 
 ## Prototype features
 
-- Five original starter templates: Blueprint, Glass, Aurora, Editorial, and Minimal
+- Seven starter templates: Paper, Glass, Aurora, Editorial, Desk and Light Trails (photo backgrounds; see [Photo credits](#photo-credits)), and Minimal
 - Finder-style live preview
 - Draggable, independently resizable installer and artwork items
 - Unified Contents list with native multi-selection
@@ -82,3 +82,12 @@ swift test
 ```
 
 The model and core tests require XCTest. On Command Line Tools installations where XCTest is unavailable, `swift test` cannot compile the test targets; `swift build` and CLI smoke commands remain available.
+
+## Photo credits
+
+The Desk and Light Trails templates use photos under the [Unsplash License](https://unsplash.com/license):
+
+- Desk: Photo by [Abdul Artega](https://unsplash.com/@abdulartega) on [Unsplash](https://unsplash.com/photos/6_fTMTi0HaQ)
+- Light Trails: Photo by [Logan Voss](https://unsplash.com/@loganvoss) on [Unsplash](https://unsplash.com/photos/iPK7vPKkepQ)
+
+The template gallery shows the same credits, and `Resources/TemplateBackgrounds/CREDITS.md` lists them next to the files.

@@ -22,6 +22,7 @@ mkdir -p "$OUTPUT/Contents/MacOS" "$OUTPUT/Contents/Resources"
 cp "$BIN_DIR/DMGDesigner" "$OUTPUT/Contents/MacOS/DMGDesigner"
 cp "$ROOT/Resources/Info.plist" "$OUTPUT/Contents/Info.plist"
 printf 'APPL????' > "$OUTPUT/Contents/PkgInfo"
+cp -R -X "$ROOT/Resources/TemplateBackgrounds" "$OUTPUT/Contents/Resources/TemplateBackgrounds"
 
 ICONSET="$ROOT/.build/AppIcon.iconset"
 rm -rf "$ICONSET"

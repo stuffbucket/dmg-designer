@@ -411,9 +411,7 @@ struct DesignerInspector: View {
             }
         }
 
-        if kind.isArtwork || kind == .application {
-            InspectorSectionSeparator()
-        }
+        InspectorSectionSeparator()
 
         if kind == .text {
             typographyInspector(item: item)
@@ -456,8 +454,18 @@ struct DesignerInspector: View {
                 capabilities: PaintOwner.imageLayer.capabilities.fill,
                 onChooseImage: onChooseImage
             )
-        } else if kind == .application {
-            iconArtworkEditor(item: item.wrappedValue)
+        } else {
+            // Finder draws these items' icons and dark labels; the fill paints a plate behind the label.
+            if kind == .application {
+                iconArtworkEditor(item: item.wrappedValue)
+                InspectorSectionSeparator()
+            }
+            FillInspector(
+                title: "Label Plate",
+                stack: itemFillsBinding(id: id),
+                capabilities: PaintOwner.finderManagedItem.capabilities.fill,
+                onChooseImage: onChooseImage
+            )
         }
     }
 

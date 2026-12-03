@@ -611,6 +611,16 @@ private struct FinderBackgroundExportView: View {
         }
     }
 
+    /// Finder items whose label plates are drawn into the background. Plates sit above all artwork,
+    /// directly under the labels Finder draws.
+    private var labelPlateItems: [CanvasItem] {
+        let lookup = Dictionary(configuration.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return configuration.items.filter { item in
+            item.hasLabelPlate && item.isVisible
+                && configuration.layerTree.isEffectivelyVisible(item.id, isLayerVisible: { lookup[$0]?.isVisible ?? true })
+        }
+    }
+
     private var generatedPaintRenderer: GeneratedPaintRenderer {
         let style = configuration.style
         let accent = configuration.accentHex
@@ -657,6 +667,26 @@ private struct FinderBackgroundExportView: View {
                 .compositingGroup()
                 .position(x: item.x, y: item.y)
                 .blendMode(item.blendMode.swiftUIValue)
+            }
+
+            ForEach(labelPlateItems) { item in
+                let frame = FinderItemLayout.frameSize(
+                    for: item,
+                    iconSize: configuration.iconSize,
+                    textSize: configuration.textSize
+                )
+                InstallerItemView(
+                    item: item,
+                    size: configuration.iconSize,
+                    textSize: configuration.textSize,
+                    isSelected: false,
+                    isHovered: false,
+                    appIcon: nil,
+                    backgroundHex: "FFFFFF",
+                    drawsOnlyLabelPlate: true
+                )
+                .frame(width: frame.width, height: frame.height)
+                .position(x: item.x, y: item.y)
             }
         }
         .frame(width: configuration.canvasWidth, height: configuration.canvasHeight)
@@ -835,10 +865,7 @@ enum ProjectBridge {
             else if item.kind == .application { icon = .applicationBundle }
             else { icon = .system }
             // Finder positions items by icon center; the design positions the icon-and-label stack.
-            let iconCenterY = item.y - FinderItemLayout.iconCenterOffset(
-                textSize: sourceConfiguration.textSize,
-                backdrop: item.labelBackdrop
-            )
+            let iconCenterY = item.y - FinderItemLayout.iconCenterOffset(textSize: sourceConfiguration.textSize)
             return .init(id: item.id.uuidString, kind: kind, name: name, x: item.x, y: iconCenterY, source: source, icon: icon)
         }
 
