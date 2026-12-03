@@ -6,6 +6,8 @@ public enum DMGBuilderError: LocalizedError {
     case invalidApplication(String)
     case unsupported(String)
     case toolFailed(tool: String, status: Int32, message: String)
+    case finderAutomationDenied
+    case finderAutomationConsentRequired
     case attachmentFailed
     case outputExists(String)
 
@@ -15,9 +17,19 @@ public enum DMGBuilderError: LocalizedError {
         case .invalidApplication(let path): "The application source is not a readable .app bundle: \(path)"
         case .unsupported(let reason): "This project uses an unsupported build option: \(reason)"
         case .toolFailed(let tool, let status, let message): "\(tool) failed (exit \(status)): \(message)"
+        case .finderAutomationDenied:
+            "Finder access was denied. Enable Finder for DMG Studio in System Settings → Privacy & Security → Automation, then retry."
+        case .finderAutomationConsentRequired:
+            "Finder access requires approval. Allow DMG Studio to control Finder, or enable it in System Settings → Privacy & Security → Automation."
         case .attachmentFailed: "hdiutil attached the work image but did not return a mount point and device."
         case .outputExists(let path): "The output already exists: \(path)"
         }
+    }
+
+    static func finderAutomationFailure(from message: String) -> DMGBuilderError? {
+        if message.contains("(-1743)") { return .finderAutomationDenied }
+        if message.contains("(-1744)") { return .finderAutomationConsentRequired }
+        return nil
     }
 }
 
@@ -75,6 +87,8 @@ public final class DMGBuilder {
 
         let appURL = try applicationURL(manifest: manifest, override: appOverrideURL)
         try validateUnsupportedIconOverrides(manifest)
+        progress("Checking Finder access")
+        try requireFinderAutomation()
 
         let temporaryRoot = fileManager.temporaryDirectory.appendingPathComponent("DMGStudioBuild-\(UUID().uuidString)", isDirectory: true)
         let stagingURL = temporaryRoot.appendingPathComponent("staging", isDirectory: true)
@@ -228,6 +242,11 @@ public final class DMGBuilder {
         return (device, URL(fileURLWithPath: mount, isDirectory: true))
     }
 
+    private func requireFinderAutomation() throws {
+        let script = "tell application \"Finder\" to get name"
+        _ = try runFinderAppleScript(["-e", script])
+    }
+
     private func configureFinder(mountURL: URL, manifest: ProjectManifest, backgroundName: String, positions: [(String, Double, Double)]) throws {
         let script = """
         script layoutValues
@@ -294,7 +313,20 @@ public final class DMGBuilder {
         for position in positions {
             arguments += [position.0, String(Int(position.1)), String(Int(position.2))]
         }
-        _ = try run(osascriptURL, arguments)
+        _ = try runFinderAppleScript(arguments)
+    }
+
+    private func runFinderAppleScript(_ arguments: [String]) throws -> Data {
+        do {
+            return try run(osascriptURL, arguments)
+        } catch let error as DMGBuilderError {
+            if case .toolFailed(let tool, _, let message) = error,
+               tool == osascriptURL.lastPathComponent,
+               let permissionFailure = DMGBuilderError.finderAutomationFailure(from: message) {
+                throw permissionFailure
+            }
+            throw error
+        }
     }
 
     private func applyVolumeIconIfNeeded(manifest: ProjectManifest, mountURL: URL) throws {

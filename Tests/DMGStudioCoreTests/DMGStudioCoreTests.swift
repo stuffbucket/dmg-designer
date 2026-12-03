@@ -119,6 +119,28 @@ final class DMGStudioCoreTests: XCTestCase {
         XCTAssertEqual(state.lastExport, record)
     }
 
+    func testFinderAutomationFailureClassification() {
+        let denied = DMGBuilderError.finderAutomationFailure(
+            from: "execution error: Not authorized to send Apple events to Finder. (-1743)"
+        )
+        if case .finderAutomationDenied? = denied {
+            // Expected.
+        } else {
+            XCTFail("Expected Finder Automation denial")
+        }
+
+        let consentRequired = DMGBuilderError.finderAutomationFailure(
+            from: "execution error: The user has not yet consented. (-1744)"
+        )
+        if case .finderAutomationConsentRequired? = consentRequired {
+            // Expected.
+        } else {
+            XCTFail("Expected Finder Automation consent requirement")
+        }
+
+        XCTAssertNil(DMGBuilderError.finderAutomationFailure(from: "Finder got an error: disk not found. (-1728)"))
+    }
+
     private func fixtureManifest(
         background: ProjectManifest.Background = .color(hex: "112233"),
         assets: [ProjectManifest.Asset] = []

@@ -238,15 +238,19 @@ struct AutomaticContrastColor: Hashable, Sendable, Codable {
     var lightColor: PaintColor
     /// A WCAG ratio; the dark color is kept whenever it meets this, otherwise the stronger candidate wins.
     var minimumRatio: Double
+    /// The literal value to restore when automatic contrast is turned off again.
+    var restoredLiteralColor: PaintColor?
 
     init(
         darkColor: PaintColor = PaintColor(red: 0x11, green: 0x13, blue: 0x18),
         lightColor: PaintColor = .white,
-        minimumRatio: Double = 4
+        minimumRatio: Double = 4,
+        restoredLiteralColor: PaintColor? = nil
     ) {
         self.darkColor = darkColor
         self.lightColor = lightColor
         self.minimumRatio = minimumRatio
+        self.restoredLiteralColor = restoredLiteralColor
     }
 
     static let standard = AutomaticContrastColor()
@@ -260,13 +264,14 @@ struct AutomaticContrastColor: Hashable, Sendable, Codable {
         return darkRatio >= lightRatio ? darkColor : lightColor
     }
 
-    private enum CodingKeys: String, CodingKey { case dark, light, minimumRatio }
+    private enum CodingKeys: String, CodingKey { case dark, light, minimumRatio, restoredLiteralColor }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         darkColor = try values.decodeIfPresent(PaintColor.self, forKey: .dark) ?? Self.standard.darkColor
         lightColor = try values.decodeIfPresent(PaintColor.self, forKey: .light) ?? Self.standard.lightColor
         minimumRatio = try values.decodeIfPresent(Double.self, forKey: .minimumRatio) ?? Self.standard.minimumRatio
+        restoredLiteralColor = try values.decodeIfPresent(PaintColor.self, forKey: .restoredLiteralColor)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -274,6 +279,7 @@ struct AutomaticContrastColor: Hashable, Sendable, Codable {
         try values.encode(darkColor, forKey: .dark)
         try values.encode(lightColor, forKey: .light)
         try values.encode(minimumRatio, forKey: .minimumRatio)
+        try values.encodeIfPresent(restoredLiteralColor, forKey: .restoredLiteralColor)
     }
 }
 
@@ -313,8 +319,22 @@ enum PaintColorBinding: Hashable, Sendable, Codable {
         }
     }
 
+    /// Toggles automatic contrast without discarding the user's literal color.
+    func settingAutomatic(_ enabled: Bool) -> PaintColorBinding {
+        switch (enabled, self) {
+        case (true, .literal(let color)):
+            var automatic = AutomaticContrastColor.standard
+            automatic.restoredLiteralColor = color
+            return .automaticContrast(automatic)
+        case (false, .automaticContrast(let automatic)):
+            return .literal(automatic.restoredLiteralColor ?? automatic.darkColor)
+        default:
+            return self
+        }
+    }
+
     private enum Mode: String, Codable { case literal, automaticContrast }
-    private enum CodingKeys: String, CodingKey { case mode, hex, alpha, dark, light, minimumRatio }
+    private enum CodingKeys: String, CodingKey { case mode, hex, alpha, dark, light, minimumRatio, restoredLiteralColor }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -336,6 +356,7 @@ enum PaintColorBinding: Hashable, Sendable, Codable {
             try values.encode(automatic.darkColor, forKey: .dark)
             try values.encode(automatic.lightColor, forKey: .light)
             try values.encode(automatic.minimumRatio, forKey: .minimumRatio)
+            try values.encodeIfPresent(automatic.restoredLiteralColor, forKey: .restoredLiteralColor)
         }
     }
 }
@@ -354,36 +375,7 @@ enum PaintBlendMode: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    var displayName: String {
-        switch self {
-        case .normal: "Normal"
-        case .darken: "Darken"
-        case .multiply: "Multiply"
-        case .colorBurn: "Color Burn"
-        case .lighten: "Lighten"
-        case .screen: "Screen"
-        case .colorDodge: "Color Dodge"
-        case .overlay: "Overlay"
-        case .softLight: "Soft Light"
-        case .hardLight: "Hard Light"
-        case .difference: "Difference"
-        case .exclusion: "Exclusion"
-        case .hue: "Hue"
-        case .saturation: "Saturation"
-        case .color: "Color"
-        case .luminosity: "Luminosity"
-        }
-    }
-
-    /// Menu grouping in the conventional design-tool order.
-    static let menuSections: [[PaintBlendMode]] = [
-        [.normal],
-        [.darken, .multiply, .colorBurn],
-        [.lighten, .screen, .colorDodge],
-        [.overlay, .softLight, .hardLight],
-        [.difference, .exclusion],
-        [.hue, .saturation, .color, .luminosity],
-    ]
+    var displayName: String { BlendModeCatalog.displayName(for: rawValue) }
 
     /// Legacy layer blend modes share raw values with their paint equivalents.
     init(_ layerBlendMode: LayerBlendMode) {
@@ -747,6 +739,14 @@ struct GradientPaint: Hashable, Sendable {
         for index in stops.indices { stops[index].position = Double(index) * step }
     }
 
+    /// Changes the geometry while preserving the ordered stops. Handles from one gradient kind do not
+    /// carry useful semantics to another, so each kind starts from its canonical frame.
+    mutating func changeKind(to newKind: GradientPaintKind) {
+        guard kind != newKind else { return }
+        kind = newKind
+        handles = .default(for: newKind)
+    }
+
     /// Rotates the gradient frame by 90° about the layer center (clockwise by default).
     mutating func rotate90(clockwise: Bool = true) {
         handles = handles.rotated(quarterTurns: clockwise ? 1 : -1)
@@ -1022,7 +1022,12 @@ struct GeneratedPaint: Hashable, Sendable {
     }
 
     static func webPage(url: String) -> GeneratedPaint {
-        GeneratedPaint(generator: .webPage, parameters: ["url": .string(url)])
+        GeneratedPaint(generator: .webPage, parameters: ["url": .string(WorkspaceWebURL.normalize(url))])
+    }
+
+    mutating func setWebURL(_ url: String) {
+        guard generator == .webPage else { return }
+        parameters["url"] = .string(WorkspaceWebURL.normalize(url))
     }
 
     var templateStyle: BackgroundStyle? { parameters["style"]?.stringValue.flatMap(BackgroundStyle.init(rawValue:)) }

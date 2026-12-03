@@ -134,6 +134,8 @@ private struct RootView: View {
             }
         }
         .environment(session)
+        // One switch for the whole app, sized by DesignerTokens; see DesignerSwitchToggleStyle.
+        .toggleStyle(.designerSwitch)
         .background(WindowLifecycleInstaller(session: session))
         .focusedSceneValue(\.projectCommandActions, commandActions)
         .onOpenURL { url in

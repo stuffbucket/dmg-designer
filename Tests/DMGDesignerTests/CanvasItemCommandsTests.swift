@@ -4,6 +4,45 @@ import XCTest
 
 @MainActor
 final class CanvasItemCommandsTests: XCTestCase {
+    func testAddShapeInsertsAndSelectsNilStrokeShape() throws {
+        let document = DesignDocument(template: TemplateCatalog.templates[0])
+        let undoManager = UndoManager()
+        let mutations = DocumentMutationCoordinator(document: document)
+        mutations.updateUndoManager(undoManager)
+        let commands = CanvasItemCommands(
+            document: document,
+            mutations: mutations,
+            assets: DesignerAssetStore()
+        )
+        let originalIDs = Set(document.items.map(\.id))
+        let originalCount = document.items.count
+
+        commands.addShape(.rectangle, at: CGPoint(x: 240, y: 160))
+
+        let item = try XCTUnwrap(document.items.first { !originalIDs.contains($0.id) })
+        XCTAssertEqual(document.items.count, originalCount + 1)
+        XCTAssertEqual(item.kind, .shape)
+        XCTAssertEqual(item.geometry, .rectangle(cornerRadius: 0))
+        XCTAssertEqual(item.x, 240)
+        XCTAssertEqual(item.y, 160)
+        XCTAssertEqual(item.width, 180)
+        XCTAssertEqual(item.height, 100)
+        XCTAssertNil(item.stroke)
+        XCTAssertEqual(document.selectedItemIDs, [item.id])
+        XCTAssertEqual(document.selectedLayerIDs, [item.id])
+        XCTAssertTrue(document.layerTree.contains(item.id))
+        XCTAssertTrue(document.layerTree.isValid(roles: document.layerRoles))
+        let firstFallback = item.defaultStroke
+        let secondFallback = item.defaultStroke
+        XCTAssertEqual(firstFallback, secondFallback)
+
+        undoManager.undo()
+
+        XCTAssertEqual(document.items.count, originalCount)
+        XCTAssertFalse(document.layerTree.contains(item.id))
+        XCTAssertTrue(document.layerTree.isValid(roles: document.layerRoles))
+    }
+
     func testDuplicateAddsMatchingLayerTreeNodeAndUndoRestoresBoth() throws {
         let document = DesignDocument(template: TemplateCatalog.templates[0])
         let undoManager = UndoManager()

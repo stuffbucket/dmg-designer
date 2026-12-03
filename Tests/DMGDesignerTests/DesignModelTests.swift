@@ -72,6 +72,7 @@ final class DesignModelTests: XCTestCase {
         document.projectName = "Nightly Installer"
         document.items[0].isVisible = false
         document.items[0].blendMode = .multiply
+        document.items[0].isAspectRatioLocked = true
         document.items[0].labelTextHex = "ABCDEF"
         document.items[0].labelTextColorIsAutomatic = false
         document.outputFilename = "Nightly Build.dmg"
@@ -111,6 +112,7 @@ final class DesignModelTests: XCTestCase {
         XCTAssertFalse(decoded.items[0].labelTextColorIsAutomatic)
         XCTAssertFalse(decoded.items[0].isVisible)
         XCTAssertEqual(decoded.items[0].blendMode, .multiply)
+        XCTAssertTrue(decoded.items[0].isAspectRatioLocked)
         XCTAssertEqual(decoded.outputFilename, "Nightly Build.dmg")
         XCTAssertEqual(decoded.diskImageCompression, .lzfse)
         XCTAssertEqual(decoded.diskFilesystem, .hfsPlus)
@@ -125,6 +127,49 @@ final class DesignModelTests: XCTestCase {
         )
         XCTAssertEqual(decoded.workspaceArtboardAppearance, .dark)
         XCTAssertEqual(decoded.workspaceGridVisible, true)
+    }
+
+    func testDefaultStrokeUsesStableItemDerivedPaintIDWithoutPersisting() throws {
+        let itemID = try XCTUnwrap(UUID(uuidString: "11111111-2222-4333-8444-555555555555"))
+        let otherID = try XCTUnwrap(UUID(uuidString: "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"))
+        let item = CanvasItem(
+            id: itemID,
+            kind: .shape,
+            label: "Shape",
+            x: 10,
+            y: 20,
+            geometry: .rectangle(cornerRadius: 0)
+        )
+
+        let first = item.defaultStroke
+        let second = item.defaultStroke
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(
+            first.paints.paints.map(\.id),
+            [PaintIdentity.derivedID(from: itemID, component: "stroke.0")]
+        )
+        XCTAssertEqual(first.paints.topSolidColor?.hex, "1F2024")
+        XCTAssertEqual(first.weight, 2)
+        XCTAssertEqual(first.join, .round)
+        XCTAssertNotEqual(
+            first.paints.paints.first?.id,
+            CanvasItem.defaultStroke(for: otherID).paints.paints.first?.id
+        )
+        XCTAssertNil(item.stroke)
+    }
+
+    func testAspectRatioLockDefaultsOffWhenKeyIsMissing() throws {
+        let item = CanvasItem(kind: .shape, label: "Shape", x: 10, y: 20, isAspectRatioLocked: true)
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(item)) as? [String: Any]
+        )
+        object.removeValue(forKey: "isAspectRatioLocked")
+        let data = try JSONSerialization.data(withJSONObject: object)
+
+        let decoded = try JSONDecoder().decode(CanvasItem.self, from: data)
+
+        XCTAssertFalse(decoded.isAspectRatioLocked)
     }
 
     func testOlderSchemaFailsClearlyInsteadOfMigrating() throws {

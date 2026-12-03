@@ -9,33 +9,54 @@ struct FillInspector: View {
     let capabilities: PaintRoleCapabilities
     var onChooseImage: (() -> PaintAssetReference?)? = nil
     var isEmbedded = false
+    var rowBackground: Color = .clear
 
     @State private var editedPaintID: UUID?
     @State private var dropTargetPaintID: UUID?
+    @State private var rowHeights: [UUID: CGFloat] = [:]
+    @State private var dragScope = UUID()
 
     @ViewBuilder
     var body: some View {
         if isEmbedded {
             content
         } else {
-            content.inspectorCardChrome()
+            content.inspectorSectionSurface()
         }
+    }
+
+    private var sources: [PaintSourceDescriptor] {
+        PaintSourceCatalog.sources(for: capabilities)
     }
 
     private var content: some View {
         VStack(spacing: DesignerTokens.spacingS) {
             HStack {
-                Text(title)
-                    .font(.headline)
+                InspectorSectionTitle(title)
                 Spacer()
-                Button {
-                    addPaint(.solid)
+                Menu {
+                    PaintSourceMenuItems(sources: sources, selected: nil, onSelect: addPaint)
                 } label: {
                     Image(systemName: "plus")
-                        .frame(width: 24, height: 24)
+                        .frame(width: DesignerTokens.controlHeight, height: DesignerTokens.controlHeight)
                 }
-                .buttonStyle(.borderless)
-                .help("Add solid \(title.lowercased())")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Add \(title.lowercased())")
+            }
+
+            if !capabilities.hasRequiredBase(in: stack), let required = capabilities.requiredBaseKind {
+                HStack(alignment: .firstTextBaseline, spacing: DesignerTokens.spacingS) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text("A \(required.descriptor.displayName.lowercased()) must be the bottom fill.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button("Repair", action: repairRequiredBase)
+                        .buttonStyle(.borderless)
+                }
             }
 
             if stack.paints.isEmpty {
@@ -47,15 +68,26 @@ struct FillInspector: View {
                     PaintInspectorRow(
                         paint: paintBinding(id: paint.id),
                         onEdit: { editedPaintID = paint.id },
-                        onRemove: { stack.remove(id: paint.id) },
-                        onMoveUp: { stack.move(id: paint.id, by: 1) },
-                        onMoveDown: { stack.move(id: paint.id, by: -1) }
+                        onRemove: { removePaint(id: paint.id) },
+                        onMoveUp: { movePaint(id: paint.id, by: 1) },
+                        onMoveDown: { movePaint(id: paint.id, by: -1) },
+                        canRemove: canRemove(id: paint.id),
+                        canMoveUp: canMove(id: paint.id, by: 1),
+                        canMoveDown: canMove(id: paint.id, by: -1),
+                        rowBackground: rowBackground
                     )
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: PaintRowHeightPreferenceKey.self,
+                                value: [paint.id: proxy.size.height]
+                            )
+                        }
+                    }
                     .contentShape(Rectangle())
-                    .draggable(paint.id.uuidString) {
+                    .draggable(dragPayload(for: paint.id)) {
                         HStack(spacing: 8) {
-                            PaintSwatch(paint: paint)
-                                .frame(width: 24, height: 24)
+                            PaintSwatch(paint: paint, size: DesignerTokens.controlHeight)
                             Text(paint.displayName)
                                 .lineLimit(1)
                         }
@@ -63,16 +95,17 @@ struct FillInspector: View {
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                     }
                     .dropDestination(for: String.self) { payloads, location in
-                        guard let rawID = payloads.first,
-                              let draggedID = UUID(uuidString: rawID),
+                        guard let payload = payloads.first,
+                              let draggedID = draggedPaintID(from: payload),
                               draggedID != paint.id else { return false }
-                        movePaint(
+                        let midpoint = (rowHeights[paint.id] ?? DesignerTokens.controlHeight) / 2
+                        let moved = movePaint(
                             draggedID,
                             relativeTo: paint.id,
-                            placeAfter: location.y > 17
+                            placeAfter: location.y > midpoint
                         )
                         dropTargetPaintID = nil
-                        return true
+                        return moved
                     } isTargeted: { targeted in
                         dropTargetPaintID = targeted ? paint.id : (dropTargetPaintID == paint.id ? nil : dropTargetPaintID)
                     }
@@ -87,68 +120,162 @@ struct FillInspector: View {
                         PaintEditor(
                             paint: paintBinding(id: paint.id),
                             capabilities: capabilities,
+                            canChangeSource: !capabilities.isRequiredBasePaint(paint.id, in: stack),
                             onChooseImage: onChooseImage
                         )
                         .frame(width: 360)
                     }
                 }
+                .onPreferenceChange(PaintRowHeightPreferenceKey.self, perform: updateRowHeights)
+            }
+        }
+        .onChange(of: stack.paints.map(\.id)) { _, ids in
+            if let editedPaintID, !ids.contains(editedPaintID) {
+                self.editedPaintID = nil
             }
         }
     }
 
-    private func movePaint(_ draggedID: UUID, relativeTo targetID: UUID, placeAfter: Bool) {
+    private func updateRowHeights(_ heights: [UUID: CGFloat]) {
+        let changed = heights.count != rowHeights.count || heights.contains { entry in
+            guard let existing = rowHeights[entry.key] else { return true }
+            return abs(existing - entry.value) > 0.5
+        }
+        guard changed else { return }
+        rowHeights = heights
+    }
+
+    private func dragPayload(for id: UUID) -> String {
+        "dmgstudio-paint:\(dragScope.uuidString):\(id.uuidString)"
+    }
+
+    private func draggedPaintID(from payload: String) -> UUID? {
+        let components = payload.split(separator: ":", omittingEmptySubsequences: false)
+        guard components.count == 3,
+              components[0] == "dmgstudio-paint",
+              components[1] == dragScope.uuidString else { return nil }
+        return UUID(uuidString: String(components[2]))
+    }
+
+    @discardableResult
+    private func movePaint(_ draggedID: UUID, relativeTo targetID: UUID, placeAfter: Bool) -> Bool {
         let ordered = stack.topFirst
         guard let source = ordered.firstIndex(where: { $0.id == draggedID }),
-              let target = ordered.firstIndex(where: { $0.id == targetID }) else { return }
+              let target = ordered.firstIndex(where: { $0.id == targetID }) else { return false }
         let destination = target + (placeAfter ? 1 : 0)
-        stack.move(
-            fromTopFirstOffsets: IndexSet(integer: source),
-            toTopFirstOffset: destination
-        )
+        var candidate = stack
+        guard capabilities.mutateStack(&candidate, {
+            $0.move(fromTopFirstOffsets: IndexSet(integer: source), toTopFirstOffset: destination)
+        }), candidate != stack else { return false }
+        stack = candidate
+        return true
+    }
+
+    private func movePaint(id: UUID, by steps: Int) {
+        _ = capabilities.mutateStack(&stack) { $0.move(id: id, by: steps) }
+    }
+
+    private func canMove(id: UUID, by steps: Int) -> Bool {
+        var candidate = stack
+        guard capabilities.mutateStack(&candidate, { $0.move(id: id, by: steps) }) else { return false }
+        return candidate != stack
+    }
+
+    private func canRemove(id: UUID) -> Bool {
+        var candidate = stack
+        return capabilities.mutateStack(&candidate) { _ = $0.remove(id: id) }
+    }
+
+    private func removePaint(id: UUID) {
+        if editedPaintID == id { editedPaintID = nil }
+        _ = capabilities.mutateStack(&stack) { _ = $0.remove(id: id) }
     }
 
     private func paintBinding(id: UUID) -> Binding<Paint> {
         Binding(
             get: { stack[id: id] ?? .solid(hex: "D9D9D9", id: id) },
             set: { replacement in
-                guard let index = stack.index(of: id) else { return }
-                stack.paints[index] = replacement
+                _ = capabilities.mutateStack(&stack) { candidate in
+                    guard let index = candidate.index(of: id) else { return }
+                    candidate.paints[index] = replacement
+                }
             }
         )
     }
 
     private func editPresentation(id: UUID) -> Binding<Bool> {
         Binding(
-            get: { editedPaintID == id },
+            get: { editedPaintID == id && stack[id: id] != nil },
             set: { if !$0, editedPaintID == id { editedPaintID = nil } }
         )
     }
 
-    private func addPaint(_ kind: PaintKind) {
-        let paint: Paint?
-        switch kind {
-        case .solid:
-            paint = .solid(hex: "D9D9D9")
-        case .gradient:
-            paint = .gradient(
-                GradientPaint(
-                    kind: .linear,
-                    from: PaintColor(hex: "D9D9D9") ?? .white,
-                    to: PaintColor(hex: "737373") ?? .black
-                )
-            )
-        case .image:
-            paint = onChooseImage?().map { .image(ImageAssetPaint(asset: $0)) }
-        case .generated, .video, .pattern, .noise, .libraryStyle, .generatedImage:
-            paint = nil
-        }
-        guard let paint else { return }
+    private func addPaint(_ source: PaintSource) {
+        let asset = source == .image ? onChooseImage?() : nil
+        guard let paint = PaintSourceCatalog.makePaint(
+            source: source,
+            for: capabilities,
+            imageAsset: asset
+        ) else { return }
         appendPaint(paint)
     }
 
     private func appendPaint(_ paint: Paint) {
-        stack.addOnTop(paint)
+        if !capabilities.hasRequiredBase(in: stack), paint.content.kind == capabilities.requiredBaseKind {
+            stack.paints.insert(paint, at: 0)
+        } else {
+            guard capabilities.mutateStack(&stack, { $0.addOnTop(paint) }) else { return }
+        }
         editedPaintID = paint.id
+    }
+
+    private func repairRequiredBase() {
+        guard let required = capabilities.requiredBaseKind else { return }
+        if let index = stack.paints.firstIndex(where: { $0.content.kind == required }) {
+            let paint = stack.paints.remove(at: index)
+            stack.paints.insert(paint, at: 0)
+            return
+        }
+        guard required == .image,
+              let asset = onChooseImage?(),
+              let paint = PaintSourceCatalog.makePaint(
+                source: .image,
+                for: capabilities,
+                imageAsset: asset
+              ) else { return }
+        stack.paints.insert(paint, at: 0)
+        editedPaintID = paint.id
+    }
+}
+
+private struct PaintRowHeightPreferenceKey: PreferenceKey {
+    static let defaultValue: [UUID: CGFloat] = [:]
+
+    static func reduce(value: inout [UUID: CGFloat], nextValue: () -> [UUID: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct PaintSourceMenuItems: View {
+    let sources: [PaintSourceDescriptor]
+    let selected: PaintSource?
+    let onSelect: (PaintSource) -> Void
+
+    var body: some View {
+        ForEach(PaintSourceGroup.allCases, id: \.self) { group in
+            let grouped = sources.filter { $0.group == group }
+            if !grouped.isEmpty {
+                Section(group.displayName) {
+                    ForEach(grouped) { descriptor in
+                        Button {
+                            onSelect(descriptor.source)
+                        } label: {
+                            Label(descriptor.displayName, systemImage: selected == descriptor.source ? "checkmark" : descriptor.systemImage)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -158,20 +285,22 @@ private struct PaintInspectorRow: View {
     let onRemove: () -> Void
     let onMoveUp: () -> Void
     let onMoveDown: () -> Void
+    let canRemove: Bool
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let rowBackground: Color
 
     @FocusState private var opacityFocused: Bool
 
     var body: some View {
-        HStack(spacing: 6) {
-            // One composed field, not three controls on a painted box: see InspectorField.
+        HStack(spacing: DesignerTokens.spacingXS) {
             InspectorField(isFocused: opacityFocused) {
                 InspectorFieldSegment(action: onEdit) {
                     PaintSwatch(paint: paint)
-                        .frame(width: 24, height: 24)
                     Text(paint.displayName)
                         .lineLimit(1)
                 }
-                .padding(.leading, 5)
+                .padding(.leading, DesignerTokens.spacingXS)
                 .help("Edit \(paint.displayName)")
                 .accessibilityLabel("Edit \(paint.displayName)")
 
@@ -188,54 +317,57 @@ private struct PaintInspectorRow: View {
                     )
                     .textFieldStyle(.plain)
                     .multilineTextAlignment(.trailing)
-                    .frame(width: 34)
+                    .frame(width: DesignerTokens.numericFieldWidth)
                     .accessibilityLabel("Paint opacity")
                 }
             }
-            // A hidden paint dims its field. The eye stays at full strength: it is the control
-            // that brings the paint back, and it already says which state it is in.
             .opacity(paint.isVisible ? 1 : 0.52)
 
-            Button {
+            InspectorActionButton(
+                systemImage: paint.isVisible ? "eye" : "eye.slash",
+                help: paint.isVisible ? "Hide paint" : "Show paint",
+                isSelected: !paint.isVisible
+            ) {
                 paint.isVisible.toggle()
-            } label: {
-                Image(systemName: paint.isVisible ? "eye" : "eye.slash")
-                    .frame(width: 24, height: 24)
             }
-            .buttonStyle(.borderless)
-            .help(paint.isVisible ? "Hide paint" : "Show paint")
 
-            Button(action: onRemove) {
-                Image(systemName: "minus")
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.borderless)
-            .help("Remove paint")
+            InspectorActionButton(
+                systemImage: "minus",
+                help: canRemove ? "Remove paint" : "The bottom image fill is required",
+                isDisabled: !canRemove,
+                action: onRemove
+            )
         }
+        .background(rowBackground)
         .contextMenu {
             Button("Move Up", systemImage: "arrow.up", action: onMoveUp)
+                .disabled(!canMoveUp)
             Button("Move Down", systemImage: "arrow.down", action: onMoveDown)
+                .disabled(!canMoveDown)
             Divider()
             Button("Remove Fill", systemImage: "trash", role: .destructive, action: onRemove)
+                .disabled(!canRemove)
         }
     }
 }
 
 private struct PaintSwatch: View {
     let paint: Paint
+    var size: CGFloat = DesignerTokens.fieldAccessorySize
+
+    private var radius: CGFloat { DesignerTokens.fieldCornerRadius - 1 }
 
     var body: some View {
         ZStack {
             Color(nsColor: .controlBackgroundColor)
             swatchContent
-                .frame(width: 24, height: 24)
+                .frame(width: size, height: size)
                 .clipped()
         }
-        .frame(width: 24, height: 24)
-        .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .stroke(.separator, lineWidth: 1)
         }
     }
@@ -246,11 +378,7 @@ private struct PaintSwatch: View {
         case .solid(let solid):
             solid.color.resolved(against: nil).swiftUIColor
         case .gradient(let gradient):
-            LinearGradient(
-                gradient: gradient.swiftUIGradient,
-                startPoint: .leading,
-                endPoint: .trailing
-            )
+            GradientPaintView(gradient: gradient)
         case .image(let imagePaint):
             if let image = NSImage(contentsOfFile: imagePaint.asset.path) {
                 Image(nsImage: image)
@@ -279,50 +407,84 @@ private struct PaintSwatch: View {
 private struct PaintEditor: View {
     @Binding var paint: Paint
     let capabilities: PaintRoleCapabilities
+    let canChangeSource: Bool
     var onChooseImage: (() -> PaintAssetReference?)?
+
+    @State private var lastLiteralColor: PaintColor
+    @FocusState private var webURLFocused: Bool
+
+    init(
+        paint: Binding<Paint>,
+        capabilities: PaintRoleCapabilities,
+        canChangeSource: Bool,
+        onChooseImage: (() -> PaintAssetReference?)?
+    ) {
+        self._paint = paint
+        self.capabilities = capabilities
+        self.canChangeSource = canChangeSource
+        self.onChooseImage = onChooseImage
+        if case .solid(let solid) = paint.wrappedValue.content {
+            switch solid.color {
+            case .literal(let color):
+                self._lastLiteralColor = State(initialValue: color)
+            case .automaticContrast(let automatic):
+                self._lastLiteralColor = State(initialValue: automatic.restoredLiteralColor ?? automatic.darkColor)
+            }
+        } else {
+            self._lastLiteralColor = State(initialValue: PaintColor(hex: "1F2024") ?? .black)
+        }
+    }
+
+    private var sources: [PaintSourceDescriptor] {
+        PaintSourceCatalog.sources(for: capabilities)
+    }
+
+    private var selectedSource: PaintSource? {
+        PaintSourceCatalog.source(for: paint.content)
+    }
+
+    private var selectedSourceName: String {
+        if let selectedSource,
+           let descriptor = sources.first(where: { $0.source == selectedSource }) {
+            return descriptor.displayName
+        }
+        return paint.displayName
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                ForEach(editableKinds) { kind in
-                    Button {
-                        selectPaintKind(kind)
-                    } label: {
-                        Image(systemName: kind.descriptor.systemImage)
-                            .frame(width: 28, height: 28)
-                    }
-                    .buttonStyle(PaintTypeButtonStyle(isSelected: paint.content.kind == kind))
-                    .help(kind.descriptor.displayName)
-                    .accessibilityLabel(kind.descriptor.displayName)
-                }
+            HStack(spacing: DesignerTokens.spacingS) {
+                InspectorFieldLabel("Source")
                 Spacer()
+                Menu {
+                    PaintSourceMenuItems(sources: sources, selected: selectedSource, onSelect: selectPaintSource)
+                } label: {
+                    HStack(spacing: DesignerTokens.spacingXS) {
+                        Text(selectedSourceName)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .disabled(!canChangeSource)
+                .help(canChangeSource ? "Change fill source" : "The bottom image fill is required")
+
+                InspectorBlendModeButton(selection: $paint.blendMode)
             }
             .padding(DesignerTokens.inspectorPadding)
 
             Divider()
 
-            ScrollView {
+            PaintEditorBodyScrollView(maxHeight: 560) {
                 VStack(alignment: .leading, spacing: DesignerTokens.spacingM) {
-                    LabeledInspectorControl("Blend") {
-                        Picker("", selection: $paint.blendMode) {
-                            ForEach(PaintBlendMode.allCases) { mode in
-                                Text(mode.displayName).tag(mode)
-                            }
-                        }
-                        .labelsHidden()
-                    }
-
                     editorContent
                 }
                 .padding(DesignerTokens.inspectorPadding)
             }
-            .frame(maxHeight: 560)
         }
         .controlSize(.regular)
-    }
-
-    private var editableKinds: [PaintKind] {
-        [PaintKind.solid, .gradient, .image].filter(capabilities.allowedKinds.contains)
     }
 
     @ViewBuilder
@@ -345,42 +507,22 @@ private struct PaintEditor: View {
         }
     }
 
-    private func selectPaintKind(_ kind: PaintKind) {
-        guard paint.content.kind != kind else { return }
-        switch kind {
-        case .solid:
-            paint.content = .solid(SolidPaint(representativeColor))
-        case .gradient:
-            let start = representativeColor
-            let end = start.interpolated(to: .black, amount: 0.45)
-            paint.content = .gradient(GradientPaint(kind: .linear, from: start, to: end))
-        case .image:
-            guard let asset = onChooseImage?() else { return }
-            paint.content = .image(ImageAssetPaint(asset: asset))
-        case .generated, .video, .pattern, .noise, .libraryStyle, .generatedImage:
-            break
-        }
-    }
-
-    private var representativeColor: PaintColor {
-        switch paint.content {
-        case .solid(let solid):
-            return solid.color.resolved(against: nil)
-        case .gradient(let gradient):
-            return gradient.stops.first?.color ?? PaintColor(hex: "D9D9D9") ?? .white
-        case .generated(let generated):
-            if let gradient = GeneratedPaintCatalog.convertedToGradient(generated) {
-                return gradient.stops.first?.color ?? .white
-            }
-            return PaintColor(hex: "D9D9D9") ?? .white
-        case .image, .unsupported:
-            return PaintColor(hex: "D9D9D9") ?? .white
-        }
+    private func selectPaintSource(_ source: PaintSource) {
+        guard canChangeSource, source != selectedSource else { return }
+        let asset = source == .image ? onChooseImage?() : nil
+        guard let replacement = PaintSourceCatalog.makePaint(
+            source: source,
+            for: capabilities,
+            imageAsset: asset
+        ) else { return }
+        paint.content = replacement.content
     }
 
     private var solidEditor: some View {
         Group {
-            StudioColorPicker("Color", hex: solidHex, opacity: solidAlpha, inline: true)
+            if !capabilities.allowsAutomaticColor || !automaticColor.wrappedValue {
+                StudioColorPicker("Color", hex: solidHex, opacity: solidAlpha, inline: true)
+            }
             if capabilities.allowsAutomaticColor {
                 InspectorSwitch(title: "Automatic contrast", isOn: automaticColor)
             }
@@ -389,20 +531,6 @@ private struct PaintEditor: View {
 
     private var gradientEditor: some View {
         Group {
-            LabeledInspectorControl("Preset") {
-                Menu("Choose…") {
-                    ForEach(ArtboardGradient.presets) { preset in
-                        Button(preset.name) {
-                            let generated = GeneratedPaint.gradientPreset(id: preset.id)
-                            if let gradient = GeneratedPaintCatalog.convertedToGradient(generated) {
-                                paint.content = .gradient(gradient)
-                            }
-                        }
-                    }
-                }
-                .menuStyle(.borderlessButton)
-            }
-
             Picker("Type", selection: gradientKind) {
                 ForEach(GradientPaintKind.allCases) { kind in
                     Text(kind.displayName).tag(kind)
@@ -410,13 +538,13 @@ private struct PaintEditor: View {
             }
             HStack {
                 Button("Reverse", systemImage: "arrow.left.arrow.right") {
-                    updateGradient { $0.reverseStops() }
+                    gradientBinding.wrappedValue.reverseStops()
                 }
                 Button("Rotate 90°", systemImage: "rotate.right") {
-                    updateGradient { $0.rotate90() }
+                    gradientBinding.wrappedValue.rotate90()
                 }
             }
-            ForEach(gradientValue.stops) { stop in
+            ForEach(gradientBinding.wrappedValue.stops) { stop in
                 LabeledContent {
                     StudioColorPicker("", hex: stopHex(id: stop.id), opacity: stopAlpha(id: stop.id))
                         .labelsHidden()
@@ -426,13 +554,13 @@ private struct PaintEditor: View {
             }
             HStack {
                 Button("Add Stop", systemImage: "plus") {
-                    updateGradient { _ = $0.addStop(at: 0.5) }
+                    _ = gradientBinding.wrappedValue.addStop(at: 0.5)
                 }
                 Spacer()
-                if gradientValue.stops.count > GradientPaint.minimumStopCount,
-                   let stop = gradientValue.stops.dropFirst().dropLast().first {
+                if gradientBinding.wrappedValue.stops.count > GradientPaint.minimumStopCount,
+                   let stop = gradientBinding.wrappedValue.stops.dropFirst().dropLast().first {
                     Button("Remove Stop", systemImage: "minus", role: .destructive) {
-                        updateGradient { _ = $0.removeStop(id: stop.id) }
+                        _ = gradientBinding.wrappedValue.removeStop(id: stop.id)
                     }
                 }
             }
@@ -443,20 +571,10 @@ private struct PaintEditor: View {
         Group {
             Button("Replace Image…", systemImage: "photo") {
                 guard let asset = onChooseImage?() else { return }
-                updateImage { $0.asset = asset }
-            }
-            Picker("Sizing", selection: imageScaleMode) {
-                ForEach(ImageScaleMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
+                imageBinding.wrappedValue.asset = asset
             }
             Button("Rotate 90°", systemImage: "rotate.right") {
-                updateImage { $0.rotate90() }
-            }
-            if imageValue.scaleMode == .tile {
-                LabeledContent("Tile scale") {
-                    Slider(value: imageTileScale, in: ImageAssetPaint.tileScaleRange)
-                }
+                imageBinding.wrappedValue.rotate90()
             }
             ForEach(ImageAdjustments.Parameter.allCases) { parameter in
                 LabeledContent(parameter.displayName) {
@@ -464,14 +582,14 @@ private struct PaintEditor: View {
                 }
             }
             Button("Reset Adjustments") {
-                updateImage { $0.resetAdjustments() }
+                imageBinding.wrappedValue.resetAdjustments()
             }
         }
     }
 
     @ViewBuilder
     private var generatedEditor: some View {
-        switch generatedValue.generator {
+        switch generatedBinding.wrappedValue.generator {
         case .finderTemplate:
             Picker("Template", selection: generatedTemplateStyle) {
                 ForEach(BackgroundStyle.allCases) { style in
@@ -486,7 +604,7 @@ private struct PaintEditor: View {
                 }
             }
             Button("Convert to Editable Gradient") {
-                if let gradient = GeneratedPaintCatalog.convertedToGradient(generatedValue) {
+                if let gradient = GeneratedPaintCatalog.convertedToGradient(generatedBinding.wrappedValue) {
                     paint.content = .gradient(gradient)
                 }
             }
@@ -498,97 +616,90 @@ private struct PaintEditor: View {
             LabeledContent("URL") {
                 TextField("https://", text: generatedWebURL)
                     .textFieldStyle(.roundedBorder)
+                    .focused($webURLFocused)
+                    .onSubmit(normalizeGeneratedWebURL)
+                    .onChange(of: webURLFocused) { wasFocused, isFocused in
+                        if wasFocused && !isFocused { normalizeGeneratedWebURL() }
+                    }
             }
         default:
-            LabeledContent("Source", value: GeneratedPaintCatalog.descriptor(for: generatedValue.generator).displayName)
+            LabeledContent("Source", value: GeneratedPaintCatalog.descriptor(for: generatedBinding.wrappedValue.generator).displayName)
         }
     }
 
-    private var generatedValue: GeneratedPaint {
-        if case .generated(let generated) = paint.content { return generated }
-        return .gradientPreset(id: ArtboardGradient.defaultID)
+    private var generatedBinding: Binding<GeneratedPaint> {
+        Binding(
+            get: {
+                if case .generated(let generated) = paint.content { return generated }
+                return .gradientPreset(id: ArtboardGradient.defaultID)
+            },
+            set: { paint.content = .generated($0) }
+        )
     }
 
     private var generatedTemplateStyle: Binding<BackgroundStyle> {
         Binding(
-            get: { generatedValue.templateStyle ?? .minimal },
-            set: { style in
-                updateGenerated { generated in
-                    generated.parameters["style"] = .string(style.rawValue)
-                }
-            }
+            get: { generatedBinding.wrappedValue.templateStyle ?? .minimal },
+            set: { generatedBinding.wrappedValue.parameters["style"] = .string($0.rawValue) }
         )
     }
 
     private var generatedTemplateAccent: Binding<String> {
         Binding(
-            get: { generatedValue.templateAccentHex ?? "4E7BFB" },
-            set: { hex in
-                updateGenerated { generated in
-                    generated.parameters["accentHex"] = .string(hex)
-                }
-            }
+            get: { generatedBinding.wrappedValue.templateAccentHex ?? "4E7BFB" },
+            set: { generatedBinding.wrappedValue.parameters["accentHex"] = .string($0) }
         )
     }
 
     private var generatedPresetID: Binding<String> {
         Binding(
-            get: { generatedValue.gradientPresetID ?? ArtboardGradient.defaultID },
-            set: { presetID in
-                updateGenerated { generated in
-                    generated.parameters["presetID"] = .string(presetID)
-                }
-            }
+            get: { generatedBinding.wrappedValue.gradientPresetID ?? ArtboardGradient.defaultID },
+            set: { generatedBinding.wrappedValue.parameters["presetID"] = .string($0) }
         )
     }
 
     private var generatedGrainDensity: Binding<Double> {
         Binding(
-            get: { generatedValue.grainDensity },
-            set: { density in
-                updateGenerated { generated in
-                    generated.parameters["density"] = .number(density)
-                }
-            }
+            get: { generatedBinding.wrappedValue.grainDensity },
+            set: { generatedBinding.wrappedValue.parameters["density"] = .number($0) }
         )
     }
 
     private var generatedWebURL: Binding<String> {
         Binding(
-            get: { generatedValue.webURL ?? "" },
-            set: { url in
-                updateGenerated { generated in
-                    generated.parameters["url"] = .string(url)
-                }
-            }
+            get: { generatedBinding.wrappedValue.webURL ?? "" },
+            set: { generatedBinding.wrappedValue.parameters["url"] = .string($0) }
         )
     }
 
-    private func updateGenerated(_ body: (inout GeneratedPaint) -> Void) {
-        var value = generatedValue
-        body(&value)
-        paint.content = .generated(value)
+    private func normalizeGeneratedWebURL() {
+        var generated = generatedBinding.wrappedValue
+        generated.setWebURL(generated.webURL ?? "")
+        generatedBinding.wrappedValue = generated
     }
 
     private var solidHex: Binding<String> {
         Binding(
             get: {
                 guard case .solid(let solid) = paint.content,
-                      case .literal(let color) = solid.color else { return "1F2024" }
+                      case .literal(let color) = solid.color else { return lastLiteralColor.hex }
                 return color.hex
             },
             set: { hex in
-                let alpha = literalColor?.alpha ?? 1
-                paint.content = .solid(SolidPaint(PaintColor(hex: hex, alpha: alpha) ?? .black))
+                let alpha = literalColor?.alpha ?? lastLiteralColor.alpha
+                let color = PaintColor(hex: hex, alpha: alpha) ?? .black
+                lastLiteralColor = color
+                paint.content = .solid(SolidPaint(color))
             }
         )
     }
 
     private var solidAlpha: Binding<Double> {
         Binding(
-            get: { literalColor?.alpha ?? 1 },
+            get: { literalColor?.alpha ?? lastLiteralColor.alpha },
             set: { alpha in
-                let color = (literalColor ?? .black).withAlpha(alpha)
+                let color = (literalColor ?? lastLiteralColor).withAlpha(alpha)
+                lastLiteralColor = color
                 paint.content = .solid(SolidPaint(color))
             }
         )
@@ -607,104 +718,115 @@ private struct PaintEditor: View {
                 return solid.color.isAutomatic
             },
             set: { enabled in
-                paint.content = enabled
-                    ? .solid(SolidPaint(color: .automaticContrast(.standard)))
-                    : .solid(SolidPaint(literalColor ?? .black))
+                guard case .solid(let solid) = paint.content else { return }
+                if let literalColor { lastLiteralColor = literalColor }
+                let binding = solid.color.settingAutomatic(enabled)
+                if case .literal(let restored) = binding { lastLiteralColor = restored }
+                paint.content = .solid(SolidPaint(color: binding))
             }
         )
     }
 
-    private var gradientValue: GradientPaint {
-        if case .gradient(let gradient) = paint.content { return gradient }
-        return GradientPaint(from: .white, to: .black)
+    private var gradientBinding: Binding<GradientPaint> {
+        Binding(
+            get: {
+                if case .gradient(let gradient) = paint.content { return gradient }
+                return GradientPaint(from: .white, to: .black)
+            },
+            set: { paint.content = .gradient($0) }
+        )
     }
 
     private var gradientKind: Binding<GradientPaintKind> {
         Binding(
-            get: { gradientValue.kind },
-            set: { kind in updateGradient { $0.kind = kind } }
+            get: { gradientBinding.wrappedValue.kind },
+            set: { gradientBinding.wrappedValue.changeKind(to: $0) }
         )
     }
 
     private func stopHex(id: UUID) -> Binding<String> {
         Binding(
-            get: { gradientValue.stop(id: id)?.color.hex ?? "000000" },
+            get: { gradientBinding.wrappedValue.stop(id: id)?.color.hex ?? "000000" },
             set: { hex in
-                let current = gradientValue.stop(id: id)?.color ?? .black
-                updateGradient { $0.setStopColor(id: id, to: PaintColor(hex: hex, alpha: current.alpha) ?? .black) }
+                var gradient = gradientBinding.wrappedValue
+                let current = gradient.stop(id: id)?.color ?? .black
+                gradient.setStopColor(id: id, to: PaintColor(hex: hex, alpha: current.alpha) ?? .black)
+                gradientBinding.wrappedValue = gradient
             }
         )
     }
 
     private func stopAlpha(id: UUID) -> Binding<Double> {
         Binding(
-            get: { gradientValue.stop(id: id)?.color.alpha ?? 1 },
+            get: { gradientBinding.wrappedValue.stop(id: id)?.color.alpha ?? 1 },
             set: { alpha in
-                let current = gradientValue.stop(id: id)?.color ?? .black
-                updateGradient { $0.setStopColor(id: id, to: current.withAlpha(alpha)) }
+                var gradient = gradientBinding.wrappedValue
+                let current = gradient.stop(id: id)?.color ?? .black
+                gradient.setStopColor(id: id, to: current.withAlpha(alpha))
+                gradientBinding.wrappedValue = gradient
             }
         )
     }
 
-    private func updateGradient(_ body: (inout GradientPaint) -> Void) {
-        var value = gradientValue
-        body(&value)
-        paint.content = .gradient(value)
-    }
-
-    private var imageValue: ImageAssetPaint {
-        if case .image(let image) = paint.content { return image }
-        return ImageAssetPaint(asset: PaintAssetReference(path: ""))
-    }
-
-    private var imageScaleMode: Binding<ImageScaleMode> {
+    private var imageBinding: Binding<ImageAssetPaint> {
         Binding(
-            get: { imageValue.scaleMode },
-            set: { value in updateImage { $0.scaleMode = value } }
-        )
-    }
-
-    private var imageTileScale: Binding<Double> {
-        Binding(
-            get: { imageValue.tileScale },
-            set: { value in updateImage { $0.tileScale = value } }
+            get: {
+                if case .image(let image) = paint.content { return image }
+                return ImageAssetPaint(asset: PaintAssetReference(path: ""))
+            },
+            set: { paint.content = .image($0) }
         )
     }
 
     private func adjustment(_ parameter: ImageAdjustments.Parameter) -> Binding<Double> {
         Binding(
-            get: { imageValue.adjustments[parameter] },
-            set: { value in
-                updateImage { image in
-                    image.adjustments[parameter] = value
-                }
-            }
+            get: { imageBinding.wrappedValue.adjustments[parameter] },
+            set: { value in imageBinding.wrappedValue.adjustments[parameter] = value }
         )
-    }
-
-    private func updateImage(_ body: (inout ImageAssetPaint) -> Void) {
-        var value = imageValue
-        body(&value)
-        paint.content = .image(value)
     }
 }
 
-private struct PaintTypeButtonStyle: ButtonStyle {
-    let isSelected: Bool
+private struct PaintEditorBodyHeightPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-            .background {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Gives the macOS popover an explicit, changing content height while retaining scrolling for an
+/// arbitrarily long gradient stop list. The first pass remains intrinsic to avoid a zero-height flash.
+private struct PaintEditorBodyScrollView<Content: View>: View {
+    let maxHeight: CGFloat
+    @ViewBuilder let content: Content
+    @State private var measuredHeight: CGFloat?
+
+    init(maxHeight: CGFloat, @ViewBuilder content: () -> Content) {
+        self.maxHeight = maxHeight
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            content
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: PaintEditorBodyHeightPreferenceKey.self,
+                            value: proxy.size.height
+                        )
+                    }
+                }
+        }
+        .frame(height: measuredHeight.map { min($0, maxHeight) })
+        .onPreferenceChange(PaintEditorBodyHeightPreferenceKey.self) { height in
+            guard height > 0,
+                  measuredHeight.map({ abs($0 - height) > 0.5 }) ?? true else { return }
+            withAnimation(.easeInOut(duration: 0.16)) {
+                measuredHeight = height
             }
-            .overlay {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .opacity(configuration.isPressed ? 0.68 : 1)
+        }
     }
 }
 

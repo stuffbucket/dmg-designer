@@ -38,10 +38,7 @@ public struct StudioSymbolPicker: View {
                 symbolPreview
                     .frame(width: 24, height: 20)
 
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                InspectorFieldLabel(title)
 
                 Spacer(minLength: DesignerTokens.spacingS)
 

@@ -12,36 +12,34 @@ struct StrokeInspector: View {
                 title: "Stroke",
                 stack: $settings.paints,
                 capabilities: (geometry.isClosed ? PaintOwner.closedShape : .openPath).capabilities.stroke,
-                isEmbedded: true
+                isEmbedded: true,
+                rowBackground: DesignerTokens.inspectorStrokeBandColor
             )
 
             Divider()
 
-            HStack(alignment: .bottom, spacing: 8) {
+            HStack(alignment: .bottom, spacing: DesignerTokens.inspectorPairSpacing) {
                 StrokePositionField(selection: $settings.alignment)
                 StrokeWeightField(weight: $settings.weight)
                 AdvancedStrokeButton(settings: $settings)
-                    .padding(.bottom, 5)
+                    .padding(.bottom, DesignerTokens.fieldCaptionSpacing)
             }
 
             if !geometry.isClosed {
-                HStack(alignment: .bottom, spacing: 8) {
+                HStack(alignment: .bottom, spacing: DesignerTokens.inspectorPairSpacing) {
                     StrokeTerminalField(title: "Start point", selection: $settings.startTerminal, isStart: true)
                     StrokeTerminalField(title: "End point", selection: $settings.endTerminal, isStart: false)
-                    Button {
+                    InspectorActionButton(
+                        systemImage: "arrow.left.arrow.right",
+                        help: "Swap start and end points"
+                    ) {
                         settings = settings.swappingTerminals()
-                    } label: {
-                        Image(systemName: "arrow.left.arrow.right")
-                            .frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.borderless)
-                    .padding(.bottom, 5)
-                    .help("Swap start and end points")
-                    .accessibilityLabel("Swap start and end points")
+                    .padding(.bottom, DesignerTokens.fieldCaptionSpacing)
                 }
             }
         }
-        .inspectorCardChrome()
+        .inspectorSectionSurface()
     }
 }
 
@@ -76,19 +74,19 @@ private struct StrokeWeightField: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            InspectorFieldLabel("Weight")
+        VStack(alignment: .leading, spacing: DesignerTokens.fieldCaptionSpacing) {
+            InspectorFieldCaption("Weight")
             InspectorField(isFocused: focused) {
                 StrokeWeightGlyph()
-                    .frame(width: 24, height: 24)
+                    .frame(width: DesignerTokens.fieldAccessorySize, height: DesignerTokens.fieldAccessorySize)
                     .foregroundStyle(.secondary)
-                    .padding(.leading, 7)
+                    .padding(.leading, DesignerTokens.spacingS)
                     .accessibilityHidden(true)
                 InspectorFieldValueSegment(focus: $focused, unit: "px") {
                     TextField("", value: $weight, format: .number.precision(.fractionLength(0...2)))
                         .textFieldStyle(.plain)
                         .multilineTextAlignment(.trailing)
-                        .frame(minWidth: 26)
+                        .frame(minWidth: DesignerTokens.inspectorCompactTextMinimum)
                         .accessibilityLabel("Stroke weight")
                 }
             }
@@ -106,7 +104,8 @@ private struct StrokeTerminalField: View {
     var body: some View {
         InspectorPopupField(title: title, presented: $presented) {
             StrokeTerminalGlyph(terminal: selection, isStart: isStart)
-                .frame(minWidth: 54, maxWidth: .infinity, minHeight: 24)
+                .frame(minWidth: DesignerTokens.inspectorTerminalGlyphMinimum, maxWidth: .infinity)
+                .frame(height: DesignerTokens.fieldAccessorySize)
             Image(systemName: "chevron.down")
                 .font(.system(size: 8, weight: .semibold))
         } popup: {
@@ -135,7 +134,7 @@ private struct StrokeTerminalField: View {
                         }
                         .buttonStyle(.plain)
                         .padding(.horizontal, 8)
-                        .frame(height: 30)
+                        .frame(height: DesignerTokens.controlHeight + DesignerTokens.spacingXS)
                     }
                 }
             }
@@ -152,9 +151,9 @@ private struct AdvancedStrokeButton: View {
             presented.toggle()
         } label: {
             Image(systemName: "slider.vertical.3")
-                .frame(width: 24, height: 24)
+                .frame(width: DesignerTokens.controlHeight, height: DesignerTokens.controlHeight)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(InspectorHeaderIconButtonStyle(isSelected: presented))
         .help("Advanced stroke settings")
         .accessibilityLabel("Advanced stroke settings")
         .popover(isPresented: $presented, arrowEdge: .trailing) {
@@ -196,13 +195,13 @@ private struct InspectorPopupField<FieldContent: View, PopupContent: View>: View
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            InspectorFieldLabel(title)
+        VStack(alignment: .leading, spacing: DesignerTokens.fieldCaptionSpacing) {
+            InspectorFieldCaption(title)
             InspectorField {
                 InspectorFieldSegment(action: { presented.toggle() }) {
                     fieldContent
                 }
-                .padding(.horizontal, 9)
+                .padding(.horizontal, DesignerTokens.spacingS)
                 .accessibilityLabel(title)
             }
             .popover(isPresented: $presented, arrowEdge: .trailing) {
@@ -213,15 +212,6 @@ private struct InspectorPopupField<FieldContent: View, PopupContent: View>: View
     }
 }
 
-private struct InspectorFieldLabel: View {
-    let title: String
-    init(_ title: String) { self.title = title }
-    var body: some View {
-        Text(title)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-    }
-}
 
 private struct StrokePopupList<Content: View>: View {
     @ViewBuilder let content: Content
@@ -250,7 +240,7 @@ private struct StrokePopupRow: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 8)
-        .frame(height: 30)
+        .frame(height: DesignerTokens.controlHeight + DesignerTokens.spacingXS)
     }
 }
 

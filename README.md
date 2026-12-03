@@ -45,9 +45,23 @@ DMG export is deliberately unsigned and unnotarized. DMG Studio does not expose 
 open '.build/DMG Studio.app'
 ```
 
-The packaging script produces two release artifacts: `.build/DMG Studio.app` and the separate `.build/artifacts/dmgstudio` CLI executable. Set `CONFIGURATION=release` for release builds and `CLI_OUTPUT=/path/to/dmgstudio` to choose the CLI destination.
+The packaging script produces `.build/DMG Studio.app` and the separate `.build/artifacts/dmgstudio` CLI executable. Development packaging uses ad-hoc signing by default. A distributable release requires a stable Apple signing identity:
 
-The project targets macOS 14 or newer and builds with the Swift toolchain included in Apple Command Line Tools.
+```sh
+CONFIGURATION=release \
+SIGNING_IDENTITY='Developer ID Application: Example Company (TEAMID)' \
+./scripts/package-app.sh
+```
+
+Set `CLI_OUTPUT=/path/to/dmgstudio` to choose the CLI destination. Stable signing matters because macOS associates Finder Automation consent with the app’s bundle identifier, Team ID, and code requirement; ad-hoc development builds may need to request consent again after rebuilding.
+
+DMG Studio uses Finder Automation to apply the exported disk image’s background, window settings, and item positions. If a development build has a stale denial, reset only its Apple Events consent, relaunch the packaged app, and retry:
+
+```sh
+tccutil reset AppleEvents com.stuffbucket.dmg-designer
+```
+
+This reset is a development troubleshooting step, not normal end-user setup. The project targets macOS 14 or newer and builds with the Swift toolchain included in Apple Command Line Tools.
 
 ## CLI
 

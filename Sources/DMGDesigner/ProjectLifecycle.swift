@@ -296,7 +296,7 @@ final class ProjectSession {
                 await MainActor.run {
                     self.isExporting = false
                     self.lifecycleState.apply(.failed)
-                    self.showError(title: "The DMG could not be exported", error: error)
+                    self.showExportError(error)
                     completion?.call(false)
                 }
             }
@@ -429,6 +429,32 @@ final class ProjectSession {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = trimmed.isEmpty ? "Disk Image" : trimmed
         return base.lowercased().hasSuffix(".dmg") ? base : "\(base).dmg"
+    }
+
+    private func showExportError(_ error: Error) {
+        guard let builderError = error as? DMGBuilderError else {
+            showError(title: "The DMG could not be exported", error: error)
+            return
+        }
+        switch builderError {
+        case .finderAutomationDenied, .finderAutomationConsentRequired:
+            showFinderAutomationError(detail: builderError.localizedDescription)
+        default:
+            showError(title: "The DMG could not be exported", error: error)
+        }
+    }
+
+    private func showFinderAutomationError(detail: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Finder access is required"
+        alert.informativeText = "DMG Studio uses Finder only to configure the exported disk image’s window, background, icon size, and item positions.\n\n\(detail)"
+        alert.addButton(withTitle: "Open Automation Settings")
+        alert.addButton(withTitle: "OK")
+        if alert.runModal() == .alertFirstButtonReturn,
+           let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+            NSWorkspace.shared.open(settingsURL)
+        }
     }
 
     private func showError(title: String, error: Error) {
@@ -709,6 +735,7 @@ enum ProjectBridge {
         for index in configuration.items.indices {
             let item = configuration.items[index]
             if let path = item.customIconPath {
+                try requireRegularAssetFile(path, description: item.kind.isArtwork ? "artwork" : "icon")
                 let isArtwork = item.kind.isArtwork
                 let relative = try embed(
                     path,
@@ -761,6 +788,7 @@ enum ProjectBridge {
         case .application: volumeIconRule = .applicationBundle
         case .custom:
             if let path = configuration.customVolumeIconPath {
+                try requireRegularAssetFile(path, description: "volume icon")
                 let relative = try embed(path, role: .volumeIcon, stableID: "volume-icon", directory: "VolumeIcon")
                 configuration.customVolumeIconPath = relative
                 volumeIconRule = .asset(path: relative)
@@ -882,6 +910,13 @@ enum ProjectBridge {
 
     private static func absolute(_ relative: String, in packageURL: URL) throws -> String {
         try ProjectArchive.assetURL(for: relative, in: packageURL).path
+    }
+
+    private static func requireRegularAssetFile(_ path: String, description: String) throws {
+        let source = URL(fileURLWithPath: path)
+        guard (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            throw ProjectArchiveError.invalidManifest("The selected \(description) must be a regular file, not a directory.")
+        }
     }
 
     private static func sanitizedFilename(_ value: String) -> String {

@@ -19,6 +19,106 @@ enum ResizeHandle: CaseIterable, Hashable {
     }
 }
 
+/// Installs a real AppKit cursor rect beneath the transparent placement target. Direct `NSCursor.set()`
+/// calls are immediately overwritten when SwiftUI rebuilds cursor rects, while this stays authoritative
+/// and can update the cursor even when the tool changes without pointer movement.
+private struct PlacementCursorRegion: NSViewRepresentable {
+    let usesIBeam: Bool
+    let arrowRegions: [CGRect]
+
+    func makeNSView(context: Context) -> PlacementCursorNSView {
+        PlacementCursorNSView()
+    }
+
+    func updateNSView(_ nsView: PlacementCursorNSView, context: Context) {
+        nsView.update(usesIBeam: usesIBeam, arrowRegions: arrowRegions)
+    }
+
+    static func dismantleNSView(_ nsView: PlacementCursorNSView, coordinator: ()) {
+        nsView.restoreArrowIfNeeded()
+    }
+}
+
+private struct TextControlClickRegion: NSViewRepresentable {
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> TextControlClickNSView {
+        let view = TextControlClickNSView()
+        view.action = action
+        return view
+    }
+
+    func updateNSView(_ nsView: TextControlClickNSView, context: Context) {
+        nsView.action = action
+    }
+}
+
+private final class TextControlClickNSView: NSView {
+    var action: () -> Void = {}
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let event = NSApp.currentEvent,
+              event.type == .leftMouseDown || event.type == .rightMouseDown,
+              event.modifierFlags.contains(.control) else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        action()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        action()
+    }
+}
+
+private final class PlacementCursorNSView: NSView {
+    private var usesIBeam = false
+    private var arrowRegions: [CGRect] = []
+
+    override var isFlipped: Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: usesIBeam ? .iBeam : .arrow)
+        if usesIBeam {
+            for region in arrowRegions {
+                addCursorRect(region, cursor: .arrow)
+            }
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        window?.invalidateCursorRects(for: self)
+    }
+
+    func update(usesIBeam: Bool, arrowRegions: [CGRect]) {
+        guard self.usesIBeam != usesIBeam || self.arrowRegions != arrowRegions else { return }
+        self.usesIBeam = usesIBeam
+        self.arrowRegions = arrowRegions
+        window?.invalidateCursorRects(for: self)
+        guard let mouseLocation else { return }
+        let usesArrow = arrowRegions.contains { $0.contains(mouseLocation) }
+        (usesIBeam && !usesArrow ? NSCursor.iBeam : NSCursor.arrow).set()
+    }
+
+    func restoreArrowIfNeeded() {
+        if mouseLocation != nil { NSCursor.arrow.set() }
+    }
+
+    private var mouseLocation: CGPoint? {
+        guard let window else { return nil }
+        let location = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return bounds.contains(location) ? location : nil
+    }
+}
+
 /// The Finder window mockup. Every visible layer, including the install Arrow, renders through the
 /// layer tree and `InstallerItemView`; the Finder background renders from its paint stack.
 struct FinderWindowPreview: View {
@@ -37,6 +137,11 @@ struct FinderWindowPreview: View {
     let finderBackgroundFills: PaintStack
     let selectedItemIDs: Set<UUID>
     var resizeHandleItemID: UUID? = nil
+    var editingTextItemID: UUID? = nil
+    var editingTextDraft = ""
+    var onBeginTextEditing: ((UUID) -> Void)? = nil
+    var onUpdateTextDraft: ((String) -> Void)? = nil
+    var onFinishTextEditing: (() -> Void)? = nil
     var finderPreviewAppearance: PreviewAppearance = .system
     var iconProvider: ((CanvasItem) -> NSImage?)? = nil
     var labelBackgroundProvider: ((CanvasItem) -> String)? = nil
@@ -47,8 +152,10 @@ struct FinderWindowPreview: View {
     var onVolumeNameChange: ((String) -> Void)? = nil
     var onCancelEditing: (() -> Void)? = nil
     var onSelect: ((UUID) -> Void)?
+    var usesTextPlacementCursor = false
 
     @State private var hoveredItemID: UUID?
+    @State private var placementHoverLocation: CGPoint?
 
     private var itemsBackToFront: [CanvasItem] {
         let lookup = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -60,6 +167,38 @@ struct FinderWindowPreview: View {
             }
             return item
         }
+    }
+
+    private var itemCursorArrowRegions: [CGRect] {
+        itemsBackToFront.compactMap { item in
+            guard item.isVisible && (!item.isInstallInstruction || showInstruction) else { return nil }
+            let size = interactionSize(for: item)
+            return CGRect(
+                x: CGFloat(item.x) - size.width / 2,
+                y: CGFloat(item.y) - size.height / 2,
+                width: size.width,
+                height: size.height
+            )
+        }
+    }
+
+    private func interactionSize(for item: CanvasItem) -> CGSize {
+        if item.kind.isArtwork {
+            return CGSize(width: max(item.width, 24) + 12, height: max(item.height, 24) + 12)
+        }
+        return CGSize(
+            width: (item.width > 0 ? item.width : iconSize) + 48,
+            height: (item.height > 0 ? item.height : iconSize) + textSize + 34
+        )
+    }
+
+    private func updatePlacementCursor(at location: CGPoint?) {
+        guard usesTextPlacementCursor, let location else {
+            NSCursor.arrow.set()
+            return
+        }
+        let isOverItem = itemCursorArrowRegions.contains { $0.contains(location) }
+        (isOverItem ? NSCursor.arrow : NSCursor.iBeam).set()
     }
 
     var body: some View {
@@ -88,39 +227,94 @@ struct FinderWindowPreview: View {
                                 }
                             }
                     )
+                    .background {
+                        PlacementCursorRegion(
+                            usesIBeam: usesTextPlacementCursor,
+                            arrowRegions: itemCursorArrowRegions
+                        )
+                    }
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let location):
+                            placementHoverLocation = location
+                            updatePlacementCursor(at: location)
+                        case .ended:
+                            placementHoverLocation = nil
+                            NSCursor.arrow.set()
+                        }
+                    }
+                    .onChange(of: usesTextPlacementCursor) { _, _ in
+                        updatePlacementCursor(at: placementHoverLocation)
+                    }
+                    .onDisappear {
+                        placementHoverLocation = nil
+                        NSCursor.arrow.set()
+                    }
 
                 ForEach(itemsBackToFront) { item in
                     if item.isVisible && (!item.isInstallInstruction || showInstruction) {
-                        let itemWidth = item.kind.isArtwork ? max(item.width, 24) + 12 : (item.width > 0 ? item.width : iconSize) + 48
-                        let itemHeight = item.kind.isArtwork ? max(item.height, 24) + 12 : (item.height > 0 ? item.height : iconSize) + textSize + 34
+                        let itemSize = interactionSize(for: item)
+                        let itemWidth = itemSize.width
+                        let itemHeight = itemSize.height
+                        let isEditingText = editingTextItemID == item.id && item.kind == .text
+                        let effectiveBackground = labelBackgroundProvider?(item) ?? backgroundHex(atX: item.x, y: item.y)
                         ZStack {
-                            InstallerItemView(
-                                item: item,
-                                size: iconSize,
-                                textSize: textSize,
-                                isSelected: selectedItemIDs.contains(item.id),
-                                isHovered: hoveredItemID == item.id,
-                                appIcon: iconProvider?(item),
-                                backgroundHex: labelBackgroundProvider?(item) ?? backgroundHex(atX: item.x, y: item.y)
-                            )
-                            .frame(width: itemWidth, height: itemHeight)
-                            .contentShape(Rectangle())
-                            .onTapGesture { onSelect?(item.id) }
-                            .onHover { hovering in
-                                hoveredItemID = hovering ? item.id : (hoveredItemID == item.id ? nil : hoveredItemID)
-                            }
-                            .applyGesture(itemGesture?(item))
-
-                            if resizeHandleItemID == item.id, let resizeGesture {
-                                ResizeHandles(
+                            if isEditingText {
+                                InstallerItemView(
                                     item: item,
-                                    contrastHex: AccessibleContrast.foregroundHex(backgroundHex: labelBackgroundProvider?(item) ?? backgroundHex(atX: item.x, y: item.y)),
-                                    gestureProvider: resizeGesture
+                                    size: iconSize,
+                                    textSize: textSize,
+                                    isSelected: false,
+                                    isHovered: false,
+                                    appIcon: iconProvider?(item),
+                                    backgroundHex: effectiveBackground,
+                                    editingTextDraft: editingTextDraft,
+                                    onUpdateTextDraft: onUpdateTextDraft,
+                                    onFinishTextEditing: onFinishTextEditing
                                 )
+                                .frame(width: itemWidth, height: itemHeight)
+                            } else {
+                                InstallerItemView(
+                                    item: item,
+                                    size: iconSize,
+                                    textSize: textSize,
+                                    isSelected: selectedItemIDs.contains(item.id),
+                                    isHovered: hoveredItemID == item.id,
+                                    appIcon: iconProvider?(item),
+                                    backgroundHex: effectiveBackground
+                                )
+                                .frame(width: itemWidth, height: itemHeight)
+                                .contentShape(Rectangle())
+                                .overlay {
+                                    if item.kind == .text, let onBeginTextEditing {
+                                        TextControlClickRegion {
+                                            onBeginTextEditing(item.id)
+                                        }
+                                    }
+                                }
+                                .onTapGesture { onSelect?(item.id) }
+                                .textDoubleClick(item: item, action: onBeginTextEditing)
+                                .onHover { hovering in
+                                    hoveredItemID = hovering ? item.id : (hoveredItemID == item.id ? nil : hoveredItemID)
+                                }
+                                .applyGesture(itemGesture?(item))
+
+                                if resizeHandleItemID == item.id, let resizeGesture {
+                                    ResizeHandles(
+                                        item: item,
+                                        contrastHex: AccessibleContrast.foregroundHex(backgroundHex: effectiveBackground),
+                                        gestureProvider: resizeGesture
+                                    )
                                     .frame(width: itemWidth, height: itemHeight)
+                                }
                             }
                         }
                         .frame(width: itemWidth, height: itemHeight)
+                        .onContinuousHover { phase in
+                            if case .active = phase {
+                                NSCursor.arrow.set()
+                            }
+                        }
                         .compositingGroup()
                         .position(x: item.x, y: item.y)
                         .blendMode(item.blendMode.swiftUIValue)
@@ -243,6 +437,18 @@ private extension View {
             self
         }
     }
+
+    @ViewBuilder
+    func textDoubleClick(item: CanvasItem, action: ((UUID) -> Void)?) -> some View {
+        if item.kind == .text, let action {
+            highPriorityGesture(
+                TapGesture(count: 2)
+                    .onEnded { action(item.id) }
+            )
+        } else {
+            self
+        }
+    }
 }
 
 private struct ResizeHandles: View {
@@ -282,6 +488,9 @@ struct InstallerItemView: View {
     let isHovered: Bool
     let appIcon: NSImage?
     let backgroundHex: String
+    var editingTextDraft: String? = nil
+    var onUpdateTextDraft: ((String) -> Void)? = nil
+    var onFinishTextEditing: (() -> Void)? = nil
 
     var body: some View {
         Group {
@@ -358,17 +567,28 @@ struct InstallerItemView: View {
                 ContentUnavailableView("Choose Image", systemImage: "photo", description: Text("Select this layer in the inspector"))
             }
         case .text:
-            let text = Text(item.label)
-                .font(item.fontFamily == "System" ? .system(size: item.fontSize) : .custom(item.fontFamily, size: item.fontSize))
-                .fontWeight(item.fontWeight.fontWeight)
-                .tracking(item.letterSpacing)
-                .lineSpacing(item.lineSpacing)
-                .multilineTextAlignment(item.textAlignment.textAlignment)
-                .frame(maxWidth: .infinity, alignment: textFrameAlignment)
-            if let fills = item.fills, !fills.isVisuallyEmpty {
-                text.foregroundPaintStack(fills, automaticBackdrop: PaintColor(hex: backgroundHex))
+            if let editingTextDraft, let onUpdateTextDraft, let onFinishTextEditing {
+                InlineTextEditor(
+                    item: item,
+                    backgroundHex: backgroundHex,
+                    draft: editingTextDraft,
+                    onChange: onUpdateTextDraft,
+                    onFinish: onFinishTextEditing
+                )
             } else {
-                text.foregroundStyle(Color(hex: labelForegroundHex))
+                let text = Text(item.label)
+                    .font(item.fontFamily == "System" ? .system(size: item.fontSize) : .custom(item.fontFamily, size: item.fontSize))
+                    .fontWeight(item.fontWeight.fontWeight)
+                    .tracking(item.letterSpacing)
+                    .lineSpacing(item.lineSpacing)
+                    .multilineTextAlignment(item.textAlignment.textAlignment)
+                    .frame(maxWidth: .infinity, alignment: textFrameAlignment)
+                let fills = item.fills ?? item.defaultFills ?? .empty
+                if !fills.isVisuallyEmpty {
+                    text.foregroundPaintStack(fills, automaticBackdrop: PaintColor(hex: backgroundHex))
+                } else {
+                    text.foregroundStyle(.clear)
+                }
             }
         case .symbol:
             let symbol = Image(systemName: item.symbolName)

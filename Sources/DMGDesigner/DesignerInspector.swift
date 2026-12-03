@@ -21,10 +21,12 @@ struct DesignerInspector: View {
     /// Evaluated lazily so the bundle is only read when the Icon card is visible.
     let applicationIcon: () -> NSImage?
     let applicationHasReadableIcon: () -> Bool
-    let backgroundResolver: FinderBackgroundResolver
     let onChooseImage: () -> PaintAssetReference?
     let onChooseIcon: (UUID) -> Void
     let onRestoreIcon: (UUID) -> Void
+    /// Applies a file dropped on the Application Icon well.
+    let onDropIcon: (UUID, URL) -> Void
+    let reportStatus: (String) -> Void
 
     @ViewBuilder
     var body: some View {
@@ -38,13 +40,11 @@ struct DesignerInspector: View {
             .background(.bar)
         } else {
             ScrollView {
-                VStack(spacing: DesignerTokens.spacingL) {
+                VStack(spacing: 0) {
                     if selection.isFinderBackgroundSelected {
                         finderBackgroundInspector
                     } else if selectionCount > 1 {
-                        InspectorSection("\(selectionCount) Selected Items") {
-                            alignmentInspector
-                        }
+                        multipleSelectionInspector
                     } else if let selectedID = document.selectedItemID {
                         selectedItemInspector(id: selectedID)
                     }
@@ -52,7 +52,7 @@ struct DesignerInspector: View {
                 .frame(width: max(0, width - DesignerTokens.inspectorPadding * 2))
                 .padding(DesignerTokens.inspectorPadding)
             }
-            .environment(\.inspectorSectionPresentation, .card)
+            .environment(\.inspectorSectionPresentation, .rightSidebar)
             .controlSize(.regular)
             .background(.bar)
         }
@@ -66,20 +66,29 @@ struct DesignerInspector: View {
 
     private var finderBackgroundInspector: some View {
         Group {
-            InspectorSection("Window Content") {
-                HStack(spacing: DesignerTokens.spacingM) {
-                    precisionField(
-                        "W",
-                        value: mutations.binding(\.canvasWidth, actionName: "Change Finder Width"),
-                        suffix: "px"
-                    )
-                    precisionField(
-                        "H",
-                        value: mutations.binding(\.canvasHeight, actionName: "Change Finder Height"),
-                        suffix: "px"
-                    )
+            InspectorSection("Layout") {
+                InspectorCaptionedField("Dimensions") {
+                    InspectorPairedFieldRow {
+                        InspectorCompactNumericField(
+                            accessibilityLabel: "Finder width",
+                            value: mutations.binding(\.canvasWidth, actionName: "Change Finder Width"),
+                            accessory: .marker("W", tone: .muted),
+                            suffix: "px",
+                            onCancel: selection.clear
+                        )
+                    } second: {
+                        InspectorCompactNumericField(
+                            accessibilityLabel: "Finder height",
+                            value: mutations.binding(\.canvasHeight, actionName: "Change Finder Height"),
+                            accessory: .marker("H", tone: .muted),
+                            suffix: "px",
+                            onCancel: selection.clear
+                        )
+                    }
                 }
             }
+
+            InspectorSectionSeparator()
 
             AppearanceInspector(
                 isVisible: mutations.binding(\.finderBackgroundVisible, actionName: "Toggle Finder Background")
@@ -100,22 +109,28 @@ struct DesignerInspector: View {
                 )
             }
 
+            InspectorSectionSeparator()
+
             InspectorSection("Finder Background") {
-                Picker(
-                    "Appearance",
-                    selection: mutations.binding(\.finderPreviewAppearance, actionName: "Change Finder Appearance")
-                ) {
-                    ForEach(PreviewAppearance.allCases) { appearance in
-                        Text(appearance.displayName).tag(appearance)
+                LabeledInspectorControl("Appearance") {
+                    Picker(
+                        "",
+                        selection: mutations.binding(\.finderPreviewAppearance, actionName: "Change Finder Appearance")
+                    ) {
+                        ForEach(PreviewAppearance.allCases) { appearance in
+                            Text(appearance.displayName).tag(appearance)
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
-                Toggle(
-                    "Install instruction",
+                InspectorSwitch(
+                    title: "Install instruction",
                     isOn: mutations.binding(\.showInstruction, actionName: "Toggle Install Instruction")
                 )
-                .toggleStyle(.switch)
             }
+
+            InspectorSectionSeparator()
 
             FillInspector(
                 stack: mutations.binding(\.finderBackgroundFills, actionName: "Edit Finder Background Fill"),
@@ -127,35 +142,106 @@ struct DesignerInspector: View {
 
     // MARK: - Alignment and distribution
 
+    /// Alignment as two three-button clusters under one caption, the way Figma lays it out. With a
+    /// single selection the buttons align to the artboard, and there is nothing to distribute, so
+    /// the distribution control is not shown at all; with several it sits behind one trailing
+    /// button instead of taking a labelled row of its own.
     private var alignmentInspector: some View {
-        Group {
-            LabeledContent("Align") {
-                ControlGroup {
-                    alignmentButton("align.horizontal.left", help: "Align left", action: .left)
-                    alignmentButton("align.horizontal.center", help: "Align horizontal centers", action: .horizontalCenter)
-                    alignmentButton("align.horizontal.right", help: "Align right", action: .right)
-                    alignmentButton("align.vertical.top", help: "Align top", action: .top)
-                    alignmentButton("align.vertical.center", help: "Align vertical centers", action: .verticalCenter)
-                    alignmentButton("align.vertical.bottom", help: "Align bottom", action: .bottom)
-                }
-            }
+        VStack(alignment: .leading, spacing: DesignerTokens.fieldCaptionSpacing) {
+            InspectorFieldCaption("Alignment")
+            alignmentControls
+        }
+    }
 
-            LabeledContent("Distribute") {
-                ControlGroup {
-                    alignmentButton("distribute.horizontal.center", help: "Distribute horizontally", action: .distributeHorizontally)
-                        .disabled(selectionCount < 3)
-                    alignmentButton("distribute.vertical.center", help: "Distribute vertically", action: .distributeVertically)
-                        .disabled(selectionCount < 3)
-                }
+    private var alignmentControls: some View {
+        let toArtboard = selectionCount == 1
+        func help(_ edge: String) -> String { toArtboard ? "Align \(edge) to artboard" : "Align \(edge)" }
+        return HStack(spacing: DesignerTokens.spacingS) {
+            InspectorButtonCluster {
+                alignmentButton("align.horizontal.left", help: help("left"), action: .left)
+                alignmentButton("align.horizontal.center", help: help("horizontal centers"), action: .horizontalCenter)
+                alignmentButton("align.horizontal.right", help: help("right"), action: .right)
+            }
+            InspectorButtonCluster {
+                alignmentButton("align.vertical.top", help: help("top"), action: .top)
+                alignmentButton("align.vertical.center", help: help("vertical centers"), action: .verticalCenter)
+                alignmentButton("align.vertical.bottom", help: help("bottom"), action: .bottom)
+            }
+            Spacer(minLength: 0)
+            if selectionCount > 1 {
+                distributionMenu
             }
         }
     }
 
-    private func alignmentButton(_ systemImage: String, help: String, action: AlignmentAction) -> some View {
-        Button { alignSelection(action) } label: {
-            Image(systemName: systemImage)
+    private var distributionMenu: some View {
+        Menu {
+            Button("Distribute Horizontal Spacing", systemImage: "distribute.horizontal.center") {
+                alignSelection(.distributeHorizontally)
+            }
+            Button("Distribute Vertical Spacing", systemImage: "distribute.vertical.center") {
+                alignSelection(.distributeVertically)
+            }
+        } label: {
+            Image(systemName: "distribute.vertical.center")
         }
-        .help(help)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .frame(width: DesignerTokens.controlHeight, height: DesignerTokens.controlHeight)
+        .disabled(selectionCount < 3)
+        .help(selectionCount < 3 ? "Select three or more items to distribute" : "Distribute")
+        .accessibilityLabel("Distribute")
+    }
+
+    private func alignmentButton(_ systemImage: String, help: String, action: AlignmentAction) -> some View {
+        InspectorClusterButton(systemImage: systemImage, help: help) { alignSelection(action) }
+    }
+
+    // MARK: - Multiple selection
+
+    private var selectedItemIndices: [Int] {
+        document.items.indices.filter { document.selectedItemIDs.contains(document.items[$0].id) }
+    }
+
+    private func selectedValues(_ value: (CanvasItem) -> Double) -> [Double] {
+        selectedItemIndices.map { value(document.items[$0]) }
+    }
+
+    /// Sets one property on every selected item as a single undoable change.
+    private func setOnSelection(_ actionName: String, _ apply: @escaping (inout CanvasItem) -> Void) {
+        let indices = selectedItemIndices
+        mutations.perform(actionName) {
+            for index in indices { apply(&document.items[index]) }
+        }
+    }
+
+    private var multipleSelectionInspector: some View {
+        InspectorSection("\(selectionCount) Selected") {
+            alignmentInspector
+            VStack(alignment: .leading, spacing: DesignerTokens.fieldCaptionSpacing) {
+                InspectorFieldCaption("Position")
+                HStack(spacing: DesignerTokens.spacingM) {
+                    MixedPrecisionField(label: "X", values: selectedValues(\.x)) { value in
+                        setOnSelection("Move Items") { $0.x = value }
+                    }
+                    MixedPrecisionField(label: "Y", values: selectedValues(\.y)) { value in
+                        setOnSelection("Move Items") { $0.y = value }
+                    }
+                }
+            }
+            InspectorCaptionedField("Dimensions") {
+                HStack(spacing: DesignerTokens.inspectorPairSpacing) {
+                    let iconSize = document.iconSize
+                    MixedPrecisionField(label: "W", values: selectedValues { $0.width > 0 ? $0.width : iconSize }) { value in
+                        setOnSelection("Resize Items") { $0.width = value }
+                    }
+                    MixedPrecisionField(label: "H", values: selectedValues { $0.height > 0 ? $0.height : iconSize }) { value in
+                        setOnSelection("Resize Items") { $0.height = value }
+                    }
+                }
+            }
+        }
     }
 
     private func alignSelection(_ action: AlignmentAction) {
@@ -230,59 +316,108 @@ struct DesignerInspector: View {
         let item = mutations.itemBinding(id: id)
         let kind = item.wrappedValue.kind
 
-        AppearanceInspector(isVisible: item.isVisible, blendMode: item.blendMode) {
-            precisionField(
-                "Opacity",
-                value: Binding(
-                    get: { item.wrappedValue.opacity * 100 },
-                    set: { item.opacity.wrappedValue = min(1, max(0, $0 / 100)) }
-                ),
-                suffix: "%"
-            )
-            precisionField("Radius", value: item.cornerRadius, suffix: "px")
+        InspectorSection("Position") {
+            alignmentControls
+            InspectorCaptionedField("Position") {
+                InspectorPairedFieldRow {
+                    InspectorCompactNumericField(
+                        accessibilityLabel: "X position",
+                        value: item.x,
+                        accessory: .marker("X", tone: .primary),
+                        onCancel: selection.clear
+                    )
+                } second: {
+                    InspectorCompactNumericField(
+                        accessibilityLabel: "Y position",
+                        value: item.y,
+                        accessory: .marker("Y", tone: .primary),
+                        onCancel: selection.clear
+                    )
+                }
+            }
+            InspectorCaptionedField("Rotation") {
+                InspectorCompactNumericField(
+                    accessibilityLabel: "Rotation",
+                    value: item.rotation,
+                    accessory: .systemImage("angle"),
+                    suffix: "°",
+                    valueAlignment: .trailing,
+                    onCancel: selection.clear
+                )
+            }
+            .frame(width: DesignerTokens.inspectorCompactFieldWidth)
         }
 
+        InspectorSectionSeparator()
+
         InspectorSection("Layout") {
-            alignmentInspector
-            HStack(spacing: DesignerTokens.spacingM) {
-                precisionField("X", value: item.x, suffix: "")
-                precisionField("Y", value: item.y, suffix: "")
+            InspectorCaptionedField("Dimensions") {
+                InspectorPairedFieldRow {
+                    InspectorCompactNumericField(
+                        accessibilityLabel: "Width",
+                        value: itemDimensionBinding(id: id, dimension: .width),
+                        accessory: .marker("W", tone: .muted),
+                        onCancel: selection.clear
+                    )
+                } second: {
+                    InspectorCompactNumericField(
+                        accessibilityLabel: "Height",
+                        value: itemDimensionBinding(id: id, dimension: .height),
+                        accessory: .marker("H", tone: .muted),
+                        onCancel: selection.clear
+                    )
+                } action: {
+                    InspectorActionButton(
+                        systemImage: "aspectratio",
+                        help: item.wrappedValue.isAspectRatioLocked ? "Unlock aspect ratio" : "Lock aspect ratio",
+                        isSelected: item.wrappedValue.isAspectRatioLocked
+                    ) {
+                        toggleAspectRatioLock(id: id)
+                    }
+                }
             }
-            HStack(spacing: DesignerTokens.spacingM) {
-                precisionField(
-                    "W",
-                    value: Binding(
-                        get: { item.wrappedValue.width > 0 ? item.wrappedValue.width : document.iconSize },
-                        set: { item.width.wrappedValue = $0 }
-                    ),
-                    suffix: ""
-                )
-                precisionField(
-                    "H",
-                    value: Binding(
-                        get: { item.wrappedValue.height > 0 ? item.wrappedValue.height : document.iconSize },
-                        set: { item.height.wrappedValue = $0 }
-                    ),
-                    suffix: ""
-                )
+        }
+
+        InspectorSectionSeparator()
+
+        AppearanceInspector(isVisible: item.isVisible, blendMode: item.blendMode) {
+            InspectorPairedFieldRow {
+                InspectorCaptionedField("Opacity") {
+                    InspectorCompactNumericField(
+                        accessibilityLabel: "Opacity",
+                        value: Binding(
+                            get: { item.wrappedValue.opacity * 100 },
+                            set: { item.opacity.wrappedValue = min(1, max(0, $0 / 100)) }
+                        ),
+                        accessory: .systemImage("checkerboard.rectangle"),
+                        suffix: "%",
+                        onCancel: selection.clear
+                    )
+                }
+            } second: {
+                if kind != .text {
+                    InspectorCaptionedField("Corner radius") {
+                        InspectorCompactNumericField(
+                            accessibilityLabel: "Corner radius",
+                            value: item.cornerRadius,
+                            accessory: .systemImage("square.dashed"),
+                            suffix: "px",
+                            onCancel: selection.clear
+                        )
+                    }
+                } else {
+                    Color.clear.frame(height: DesignerTokens.controlHeight)
+                }
             }
-            precisionField("Rotation", value: item.rotation, suffix: "°")
+        }
+
+        if kind.isArtwork || kind == .application {
+            InspectorSectionSeparator()
         }
 
         if kind == .text {
-            InspectorSection("Content") {
-                LabeledInspectorControl("Text") {
-                    DraftTextField(
-                        title: "",
-                        value: item.label,
-                        axis: .vertical,
-                        onCancel: selection.clear
-                    )
-                    .lineLimit(2...5)
-                    .accessibilityLabel("Text content")
-                }
-            }
             typographyInspector(item: item)
+            InspectorSectionSeparator()
             FillInspector(
                 stack: itemFillsBinding(id: id),
                 capabilities: PaintOwner.text.capabilities.fill,
@@ -295,6 +430,7 @@ struct DesignerInspector: View {
                     symbolName: item.symbolName
                 )
             }
+            InspectorSectionSeparator()
             FillInspector(
                 stack: itemFillsBinding(id: id),
                 capabilities: PaintOwner.symbol.capabilities.fill,
@@ -307,6 +443,7 @@ struct DesignerInspector: View {
                 onChooseImage: onChooseImage
             )
             if let geometry = item.wrappedValue.geometry {
+                InspectorSectionSeparator()
                 StrokeInspector(settings: itemStrokeBinding(id: id), geometry: geometry)
             }
         } else if kind == .path {
@@ -319,29 +456,56 @@ struct DesignerInspector: View {
                 capabilities: PaintOwner.imageLayer.capabilities.fill,
                 onChooseImage: onChooseImage
             )
-        } else {
-            InspectorSection("Label") {
-                LabeledInspectorControl("Text") {
-                    DraftTextField(
-                        title: "",
-                        value: itemLabelBinding(id: id),
-                        onCancel: selection.clear
-                    )
-                    .accessibilityLabel("Item label")
-                }
-                labelColorControl("Text color", id: id)
-                Picker("Backdrop", selection: item.labelBackdrop) {
-                    ForEach(LabelBackdropStyle.allCases) { style in
-                        Text(style.displayName).tag(style)
+        } else if kind == .application {
+            iconArtworkEditor(item: item.wrappedValue)
+        }
+    }
+
+    private enum ItemDimension { case width, height }
+
+    private func effectiveDimensions(for item: CanvasItem) -> (width: Double, height: Double) {
+        (
+            item.width > 0 ? item.width : document.iconSize,
+            item.height > 0 ? item.height : document.iconSize
+        )
+    }
+
+    private func itemDimensionBinding(id: UUID, dimension: ItemDimension) -> Binding<Double> {
+        Binding(
+            get: {
+                guard let item = document.items.first(where: { $0.id == id }) else { return 0 }
+                let size = effectiveDimensions(for: item)
+                return dimension == .width ? size.width : size.height
+            },
+            set: { newValue in
+                guard newValue.isFinite, newValue > 0,
+                      let index = document.items.firstIndex(where: { $0.id == id }) else { return }
+                let current = effectiveDimensions(for: document.items[index])
+                let locked = document.items[index].isAspectRatioLocked
+                let ratio = current.height > 0 ? current.width / current.height : 1
+                mutations.perform("Resize Item") {
+                    switch dimension {
+                    case .width:
+                        document.items[index].width = newValue
+                        if locked { document.items[index].height = newValue / ratio }
+                    case .height:
+                        document.items[index].height = newValue
+                        if locked { document.items[index].width = newValue * ratio }
                     }
                 }
-                if item.wrappedValue.labelBackdrop != .none {
-                    StudioColorPicker("Backdrop color", hex: item.labelBackdropHex)
-                }
             }
-            if kind == .application {
-                iconArtworkEditor(item: item.wrappedValue)
+        )
+    }
+
+    private func toggleAspectRatioLock(id: UUID) {
+        guard let index = document.items.firstIndex(where: { $0.id == id }) else { return }
+        mutations.perform(document.items[index].isAspectRatioLocked ? "Unlock Aspect Ratio" : "Lock Aspect Ratio") {
+            if !document.items[index].isAspectRatioLocked {
+                let size = effectiveDimensions(for: document.items[index])
+                document.items[index].width = size.width
+                document.items[index].height = size.height
             }
+            document.items[index].isAspectRatioLocked.toggle()
         }
     }
 
@@ -382,87 +546,38 @@ struct DesignerInspector: View {
         }
     }
 
-    @ViewBuilder
-    private func labelColorControl(_ label: String, id: UUID) -> some View {
-        let automatic = document.items.first(where: { $0.id == id })?.labelTextColorIsAutomatic ?? true
-        Toggle("Automatic contrast", isOn: automaticLabelColorBinding(for: id))
-            .toggleStyle(.switch)
-        if automatic {
-            LabeledContent(label) {
-                Label("Automatic", systemImage: "circle.lefthalf.filled")
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Automatically selected for contrast")
-            }
-        } else {
-            StudioColorPicker(label, hex: labelColorBinding(for: id))
-        }
-    }
-
     private func iconArtworkEditor(item: CanvasItem) -> some View {
         let displayedIcon = resolvedIcons[item.id] ?? applicationIcon()
         let customFilename = item.customIconPath.map { URL(fileURLWithPath: $0).lastPathComponent }
 
-        return InspectorSection("Icon") {
-            HStack(spacing: DesignerTokens.spacingM) {
-                Group {
-                    if let displayedIcon {
-                        Image(nsImage: displayedIcon)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
-                    } else {
-                        Image(systemName: "app.dashed")
-                            .resizable()
-                            .scaledToFit()
-                            .foregroundStyle(.secondary)
-                            .padding(10)
-                    }
-                }
-                .frame(width: 52, height: 52)
-                .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .stroke(.separator.opacity(0.65), lineWidth: 1)
-                }
+        return InspectorSection("Application Icon") {
+            IconDropZone(
+                icon: displayedIcon,
+                customFilename: customFilename,
+                hasApplication: document.sourceAppPath != nil,
+                onChoose: { onChooseIcon(item.id) },
+                onDrop: { url in onDropIcon(item.id, url) },
+                reportStatus: reportStatus
+            )
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(customFilename ?? "Application icon")
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(customFilename != nil
-                         ? "Custom artwork"
-                         : (document.sourceAppPath == nil ? "Choose an app or custom icon" : "From application bundle"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+            // Choosing and replacing are the drop zone itself; the only separate action left is
+            // undoing a custom icon.
+            if customFilename != nil {
+                let canRestore = applicationHasReadableIcon()
+                Button("Use App Icon") {
+                    onRestoreIcon(item.id)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .buttonStyle(.borderless)
+                .disabled(!canRestore)
+                .help(
+                    document.sourceAppPath == nil
+                        ? "Choose an application bundle first."
+                        : (!canRestore
+                            ? "The selected application has no readable icon."
+                            : "Restore the selected application bundle’s icon.")
+                )
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-
-            HStack(spacing: DesignerTokens.spacingS) {
-                Button(customFilename == nil ? "Choose Custom…" : "Replace…") {
-                    onChooseIcon(item.id)
-                }
-                .buttonStyle(.bordered)
-
-                if customFilename != nil {
-                    let canRestore = applicationHasReadableIcon()
-                    Button("Use App Icon") {
-                        onRestoreIcon(item.id)
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(!canRestore)
-                    .help(
-                        document.sourceAppPath == nil
-                            ? "Choose an application bundle first."
-                            : (!canRestore
-                                ? "The selected application has no readable icon."
-                                : "Restore the selected application bundle’s icon.")
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -477,7 +592,7 @@ struct DesignerInspector: View {
             set: { fills in
                 guard let index = document.items.firstIndex(where: { $0.id == id }),
                       document.items[index].fills != fills else { return }
-                selection.activeTool = .select
+                selection.activate(.select)
                 mutations.perform("Edit Fill") {
                     document.items[index].fills = fills
                 }
@@ -488,67 +603,16 @@ struct DesignerInspector: View {
     private func itemStrokeBinding(id: UUID) -> Binding<StrokeSettings> {
         Binding(
             get: {
-                document.items.first(where: { $0.id == id })?.stroke
-                    ?? StrokeSettings.solid(hex: "1F2024", weight: 2, join: .round)
+                guard let item = document.items.first(where: { $0.id == id }) else {
+                    return CanvasItem.defaultStroke(for: id)
+                }
+                return item.stroke ?? item.defaultStroke
             },
             set: { stroke in
                 guard let index = document.items.firstIndex(where: { $0.id == id }),
                       document.items[index].stroke != stroke else { return }
                 mutations.perform("Edit Stroke") {
                     document.items[index].stroke = stroke
-                }
-            }
-        )
-    }
-
-    private func itemLabelBinding(id: UUID) -> Binding<String> {
-        Binding(
-            get: { document.items.first(where: { $0.id == id })?.label ?? "" },
-            set: { newValue in
-                guard let index = document.items.firstIndex(where: { $0.id == id }),
-                      document.items[index].label != newValue else { return }
-                mutations.perform("Rename Layer") {
-                    let previous = document.items[index].label
-                    document.items[index].label = newValue
-                    if document.items[index].kind == .application,
-                       document.volumeName == previous || ["Your App", "Install", "Aurora App", "Studio App", "Application Not Selected"].contains(document.volumeName) {
-                        let oldVolumeName = document.volumeName
-                        let usedDefaultFilename = document.outputFilename == DesignDocument.defaultOutputFilename(for: oldVolumeName)
-                        document.volumeName = newValue
-                        if usedDefaultFilename {
-                            document.outputFilename = DesignDocument.defaultOutputFilename(for: newValue)
-                        }
-                    }
-                }
-            }
-        )
-    }
-
-    private func automaticLabelColorBinding(for id: UUID) -> Binding<Bool> {
-        Binding(
-            get: { document.items.first(where: { $0.id == id })?.labelTextColorIsAutomatic ?? true },
-            set: { automatic in
-                guard let index = document.items.firstIndex(where: { $0.id == id }),
-                      document.items[index].labelTextColorIsAutomatic != automatic else { return }
-                mutations.perform("Change Label Contrast") {
-                    if !automatic && document.items[index].labelTextColorIsAutomatic {
-                        document.items[index].labelTextHex = backgroundResolver.automaticLabelHex(for: document.items[index])
-                    }
-                    document.items[index].labelTextColorIsAutomatic = automatic
-                }
-            }
-        )
-    }
-
-    private func labelColorBinding(for id: UUID) -> Binding<String> {
-        Binding(
-            get: { document.items.first(where: { $0.id == id })?.labelTextHex ?? AccessibleContrast.darkForegroundHex },
-            set: { newValue in
-                guard let index = document.items.firstIndex(where: { $0.id == id }),
-                      document.items[index].labelTextHex != newValue || document.items[index].labelTextColorIsAutomatic else { return }
-                mutations.perform("Change Label Color") {
-                    document.items[index].labelTextHex = newValue
-                    document.items[index].labelTextColorIsAutomatic = false
                 }
             }
         )

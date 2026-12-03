@@ -170,12 +170,53 @@ enum DesignerTokens {
     static let cornerRadius: CGFloat = 8
     static let controlHeight: CGFloat = 24
     static let inspectorPadding: CGFloat = 12
+    /// Right selection-inspector typography and section rhythm.
+    static let inspectorSectionTitleSize: CGFloat = 11
+    static let inspectorFieldLabelSize: CGFloat = 9
+    static let inspectorSectionBoundarySpacing: CGFloat = 16
+    static let inspectorSectionDividerWidth: CGFloat = 1
+    static let inspectorSectionTitleFont = Font.system(size: inspectorSectionTitleSize, weight: .bold)
+    static let inspectorFieldLabelFont = Font.system(size: inspectorFieldLabelSize, weight: .medium)
+    static let inspectorSectionTitleColor = Color.primary
+    static let inspectorFieldLabelColor = Color.secondary
+    static let inspectorSectionDividerColor = Color(nsColor: .separatorColor)
+    /// Adaptive compact-control surfaces: approximately F5F5F5/E8E8E8 in Aqua, while remaining
+    /// dark and legible in Dark Aqua.
+    static let inspectorFieldBackgroundColor = Color.primary.opacity(0.04)
+    static let inspectorStrokeBandColor = Color.primary.opacity(0.09)
+    static let inspectorFieldValueSize: CGFloat = 11
+    static let inspectorFieldValueFont = Font.system(size: inspectorFieldValueSize, weight: .regular)
+    static let inspectorPairSpacing: CGFloat = spacingM
+    static let inspectorActionSize: CGFloat = controlHeight
+    static let inspectorCompactFieldWidth: CGFloat = 96
+    static let inspectorCompactTextMinimum: CGFloat = 26
+    static let inspectorTerminalGlyphMinimum: CGFloat = 54
+    static let inspectorFieldHorizontalPadding: CGFloat = spacingS
+    static let inspectorGlyphLineWidth: CGFloat = 1.25
+    static let inspectorSelectedActionOpacity: Double = 0.14
     static let numericFieldWidth: CGFloat = 42
+    static let compactNumericContentMinimumWidth: CGFloat = 8
+    /// Inspector field chrome. Every bordered field (PrecisionField, InspectorField and everything
+    /// built on them) takes its height from `controlHeight` and its radius from here.
+    static let fieldCornerRadius: CGFloat = cornerRadius - 3
+    /// Swatches and glyphs that sit inside a field, leaving `spacingXS` above and below.
+    static let fieldAccessorySize: CGFloat = controlHeight - 2 * spacingXS
+    /// Border weight of a focused field.
+    static let fieldFocusLineWidth: CGFloat = 1.5
+    /// Caption above a group of fields ("Position", "Weight").
+    static let fieldCaptionSpacing: CGFloat = spacingXS
+    /// Switch track, sized to the inspector's 13 pt text line rather than to `controlHeight`: a
+    /// switch as tall as a text field dwarfs the one-line label beside it.
+    static let switchWidth: CGFloat = 28
+    static let switchHeight: CGFloat = 16
+    /// Gap between the track and its knob on every side.
+    static let switchKnobInset: CGFloat = 2
 }
 
 enum InspectorSectionPresentation {
     case form
     case card
+    case rightSidebar
 }
 
 private struct InspectorSectionPresentationKey: EnvironmentKey {
@@ -189,9 +230,78 @@ extension EnvironmentValues {
     }
 }
 
-/// A native `Section` in settings sidebars and a purpose-built card in the selection inspector.
-/// The card path deliberately avoids `Form`: macOS Form rewrites text-field baselines and causes
-/// compound value/unit controls to split vertically even when their explicit constraints are valid.
+/// The exact title treatment for a right-inspector section. Card popovers retain their existing
+/// semantic headline; only the right sidebar uses the compact design-tool typography.
+struct InspectorSectionTitle: View {
+    let title: String
+    @Environment(\.inspectorSectionPresentation) private var presentation
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title)
+            .font(presentation == .rightSidebar ? DesignerTokens.inspectorSectionTitleFont : .headline)
+            .foregroundStyle(
+                presentation == .rightSidebar
+                    ? DesignerTokens.inspectorSectionTitleColor
+                    : Color.primary
+            )
+    }
+}
+
+/// The exact caption treatment for labels inside right-inspector sections.
+struct InspectorFieldLabel: View {
+    let title: String
+    @Environment(\.inspectorSectionPresentation) private var presentation
+
+    init(_ title: String) { self.title = title }
+
+    @ViewBuilder
+    var body: some View {
+        if presentation == .rightSidebar {
+            Text(title)
+                .font(DesignerTokens.inspectorFieldLabelFont)
+                .foregroundStyle(DesignerTokens.inspectorFieldLabelColor)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        } else {
+            Text(title)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
+/// The requested 16 px / 1 px rule / 16 px boundary between top-level inspector sections.
+struct InspectorSectionSeparator: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: DesignerTokens.inspectorSectionBoundarySpacing)
+            DesignerTokens.inspectorSectionDividerColor
+                .frame(height: DesignerTokens.inspectorSectionDividerWidth)
+                .accessibilityHidden(true)
+            Color.clear.frame(height: DesignerTokens.inspectorSectionBoundarySpacing)
+        }
+    }
+}
+
+/// Applies the current inspector presentation without adding a second inset in the right sidebar.
+private struct InspectorSectionSurface: ViewModifier {
+    @Environment(\.inspectorSectionPresentation) private var presentation
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        switch presentation {
+        case .card:
+            content.inspectorCardChrome()
+        case .form, .rightSidebar:
+            content.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// A native `Section` in settings sidebars, a card in workspace popovers, and a flat section in the
+/// right selection inspector. The custom paths avoid Form because it rewrites compound-field layout.
 struct InspectorSection<Content: View>: View {
     let title: String
     @ViewBuilder let content: Content
@@ -211,18 +321,21 @@ struct InspectorSection<Content: View>: View {
             } header: {
                 Text(title)
             }
-        case .card:
+        case .card, .rightSidebar:
             VStack(alignment: .leading, spacing: DesignerTokens.spacingM) {
-                Text(title)
-                    .font(.headline)
+                InspectorSectionTitle(title)
                 content
             }
-            .inspectorCardChrome()
+            .inspectorSectionSurface()
         }
     }
 }
 
 extension View {
+    func inspectorSectionSurface() -> some View {
+        modifier(InspectorSectionSurface())
+    }
+
     func inspectorCardChrome() -> some View {
         padding(DesignerTokens.inspectorPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -233,38 +346,68 @@ extension View {
     }
 }
 
-/// A deterministic switch for form-free inspector cards. Native macOS switch styling can lose its
-/// thumb when hosted in custom inspector hierarchies, so the track and thumb are drawn explicitly.
+/// The app's switch, drawn from `DesignerTokens`. Native macOS switch styling can lose its thumb
+/// when hosted in custom inspector hierarchies, and its regular size is far taller than the label
+/// beside it, so the track and thumb are drawn explicitly.
+///
+/// It is installed as the default toggle style at the root of every window (see `RootView`), so a
+/// plain `Toggle` anywhere gets it. A toggle that is meant to be a checkbox says `.checkbox`.
+struct DesignerSwitchToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: DesignerTokens.spacingS) {
+            configuration.label
+            DesignerSwitchTrack(isOn: configuration.isOn) {
+                withAnimation(.easeOut(duration: 0.14)) { configuration.isOn.toggle() }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Keep native toggle semantics for VoiceOver and keyboard access.
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+        }
+    }
+}
+
+extension ToggleStyle where Self == DesignerSwitchToggleStyle {
+    static var designerSwitch: DesignerSwitchToggleStyle { DesignerSwitchToggleStyle() }
+}
+
+private struct DesignerSwitchTrack: View {
+    let isOn: Bool
+    let toggle: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let knob = DesignerTokens.switchHeight - 2 * DesignerTokens.switchKnobInset
+        Button(action: toggle) {
+            Capsule(style: .continuous)
+                .fill(isOn ? Color.accentColor : Color.secondary.opacity(0.30))
+                .frame(width: DesignerTokens.switchWidth, height: DesignerTokens.switchHeight)
+                .overlay(alignment: isOn ? .trailing : .leading) {
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: knob, height: knob)
+                        .padding(DesignerTokens.switchKnobInset)
+                        .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5)
+                }
+                .contentShape(Capsule(style: .continuous))
+                .opacity(isEnabled ? 1 : 0.45)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// A labelled switch for form-free inspector cards.
 struct InspectorSwitch: View {
     let title: String
     @Binding var isOn: Bool
 
     var body: some View {
-        HStack(spacing: DesignerTokens.spacingL) {
-            Text(title)
-            Button {
-                withAnimation(.easeOut(duration: 0.14)) {
-                    isOn.toggle()
-                }
-            } label: {
-                Capsule(style: .continuous)
-                    .fill(isOn ? Color.accentColor : Color.secondary.opacity(0.30))
-                    .frame(width: 46, height: 24)
-                    .overlay(alignment: isOn ? .trailing : .leading) {
-                        Circle()
-                            .fill(Color.white)
-                            .frame(width: 20, height: 20)
-                            .padding(2)
-                            .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
-                    }
-                    .contentShape(Capsule(style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityValue(isOn ? "On" : "Off")
-            .help(isOn ? "Turn off \(title.lowercased())" : "Turn on \(title.lowercased())")
+        Toggle(isOn: $isOn) {
+            InspectorFieldLabel(title)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .toggleStyle(.designerSwitch)
+        .help(isOn ? "Turn off \(title.lowercased())" : "Turn on \(title.lowercased())")
     }
 }
 
@@ -280,9 +423,7 @@ struct LabeledInspectorControl<Content: View>: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignerTokens.spacingM) {
-            Text(label)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+            InspectorFieldLabel(label)
 
             content
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -302,44 +443,22 @@ struct PrecisionField: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        HStack(spacing: DesignerTokens.spacingS) {
-            Text(label)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-
-            TextField(
-                "",
-                value: $value,
-                format: .number.precision(.fractionLength(0...2))
-            )
-            .textFieldStyle(.plain)
-            .multilineTextAlignment(.trailing)
-            .frame(minWidth: DesignerTokens.numericFieldWidth, maxWidth: .infinity)
-            .focused($isFocused)
-            .onExitCommand(perform: onCancel)
-            .accessibilityLabel(label)
-
-            if !suffix.isEmpty {
-                Text(suffix)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: true, vertical: false)
+        // Built on InspectorField so every bordered field in the inspector shares one height,
+        // radius, border and focus treatment from DesignerTokens.
+        InspectorField(isFocused: isFocused) {
+            InspectorFieldValueSegment(focus: $isFocused, leading: label, unit: suffix.isEmpty ? nil : suffix) {
+                TextField(
+                    "",
+                    value: $value,
+                    format: .number.precision(.fractionLength(0...2))
+                )
+                .textFieldStyle(.plain)
+                .multilineTextAlignment(.trailing)
+                .frame(minWidth: DesignerTokens.numericFieldWidth, maxWidth: .infinity)
+                .onExitCommand(perform: onCancel)
+                .accessibilityLabel(label)
             }
         }
-        .padding(.horizontal, DesignerTokens.spacingS)
-        .frame(maxWidth: .infinity, minHeight: DesignerTokens.controlHeight)
-        .background(
-            Color(nsColor: .controlBackgroundColor),
-            in: RoundedRectangle(cornerRadius: DesignerTokens.cornerRadius - 3)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: DesignerTokens.cornerRadius - 3)
-                .stroke(
-                    isFocused ? Color.accentColor : Color(nsColor: .separatorColor).opacity(0.75),
-                    lineWidth: isFocused ? 2 : 1
-                )
-        }
-        .contentShape(RoundedRectangle(cornerRadius: DesignerTokens.cornerRadius - 3))
-        .onTapGesture { isFocused = true }
         .help("Edit \(label.lowercased())")
     }
 }

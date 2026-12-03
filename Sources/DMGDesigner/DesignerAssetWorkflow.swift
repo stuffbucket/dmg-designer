@@ -6,12 +6,13 @@ import UniformTypeIdentifiers
 @MainActor
 final class DesignerAssetWorkflow {
     private static let imageExtensions = ["svg", "pdf", "png", "tiff", "tif", "jpg", "jpeg"]
-    private static let iconExtensions = imageExtensions + ["icns"]
+    private static let iconExtensions = imageExtensions + ["icns", "app", "dmg"]
 
     private let document: DesignDocument
     private let mutations: DocumentMutationCoordinator
     private let assets: DesignerAssetStore
     private let itemCommands: CanvasItemCommands
+    private var latestIconRequests: [UUID: UUID] = [:]
 
     init(
         document: DesignDocument,
@@ -94,8 +95,9 @@ final class DesignerAssetWorkflow {
         panel.allowedContentTypes = Self.contentTypes(for: Self.iconExtensions)
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
+        panel.treatsFilePackagesAsDirectories = false
         panel.message = item.kind == .application
-            ? "Choose vector or high-resolution artwork for this application icon."
+            ? "Choose artwork, an application bundle, or a disk image for this application icon."
             : "Choose artwork for this image layer."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         applyIconAsset(url, for: itemID, reportError: reportError)
@@ -106,23 +108,57 @@ final class DesignerAssetWorkflow {
         for itemID: UUID,
         reportError: @escaping (String) -> Void
     ) {
+        guard let item = document.items.first(where: { $0.id == itemID }) else { return }
+        let startingPath = item.customIconPath
         guard url.isFileURL,
-              Self.iconExtensions.contains(url.pathExtension.lowercased()) else { return }
-        Task { @MainActor in
+              Self.iconExtensions.contains(url.pathExtension.lowercased()) else {
+            reportError("Choose one of these icon sources: \(IconArtworkLoader.acceptedInputsDescription).")
+            return
+        }
+
+        let requestID = UUID()
+        latestIconRequests[itemID] = requestID
+        Task { @MainActor [weak self] in
             do {
-                let image = try await IconArtworkLoader.assetIcon(at: url)
-                guard let index = document.items.firstIndex(where: { $0.id == itemID }) else { return }
+                let prepared = try await IconArtworkLoader.prepareIconImport(at: url, requestID: requestID)
+                guard let self else {
+                    IconArtworkLoader.removeCreatedAsset(for: prepared)
+                    return
+                }
+                guard latestIconRequests[itemID] == requestID,
+                      let index = document.items.firstIndex(where: { $0.id == itemID }),
+                      document.items[index].customIconPath == startingPath else {
+                    IconArtworkLoader.removeCreatedAsset(for: prepared)
+                    if latestIconRequests[itemID] == requestID {
+                        latestIconRequests[itemID] = nil
+                    }
+                    return
+                }
+                let image: NSImage
+                do {
+                    image = try IconArtworkLoader.image(from: prepared)
+                } catch {
+                    IconArtworkLoader.removeCreatedAsset(for: prepared)
+                    throw error
+                }
                 mutations.perform("Change Icon") {
-                    document.items[index].customIconPath = url.path
+                    document.items[index].customIconPath = prepared.fileURL.path
                     assets[itemID] = image
                 }
+                latestIconRequests[itemID] = nil
             } catch {
-                reportError("The icon artwork could not be loaded: \(error.localizedDescription)")
+                guard let self,
+                      latestIconRequests[itemID] == requestID,
+                      let currentItem = document.items.first(where: { $0.id == itemID }),
+                      currentItem.customIconPath == startingPath else { return }
+                latestIconRequests[itemID] = nil
+                reportError("The icon could not be imported: \(error.localizedDescription) Accepted inputs: \(IconArtworkLoader.acceptedInputsDescription).")
             }
         }
     }
 
     func restoreApplicationIcon(for itemID: UUID) {
+        latestIconRequests[itemID] = nil
         guard let index = document.items.firstIndex(where: { $0.id == itemID }) else { return }
         mutations.perform("Use Application Icon") {
             document.items[index].customIconPath = nil

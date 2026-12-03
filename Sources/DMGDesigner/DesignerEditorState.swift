@@ -33,7 +33,7 @@ final class DesignerEditorState {
             assets: assets
         )
         self.mutations = mutations
-        selection = EditorSelectionState(document: document)
+        selection = EditorSelectionState(document: document, mutations: mutations)
         self.assets = assets
         self.itemCommands = itemCommands
         applicationWorkflow = ApplicationWorkflow(
@@ -55,7 +55,7 @@ final class DesignerEditorState {
 
     var activeCanvasTool: CanvasEditorTool {
         get { selection.activeTool }
-        set { selection.activeTool = newValue }
+        set { selection.activate(newValue) }
     }
 
     var displayedLayerTree: LayerTree {

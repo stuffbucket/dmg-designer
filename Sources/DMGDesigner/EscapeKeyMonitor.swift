@@ -42,6 +42,7 @@ struct EscapeKeyMonitor: NSViewRepresentable {
                       let self,
                       let hostWindow = hostView?.window,
                       event.window === hostWindow else { return event }
+                if hostWindow.firstResponder is NSTextView { return event }
                 action()
                 return nil
             }

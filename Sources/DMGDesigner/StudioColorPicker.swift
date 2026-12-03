@@ -101,9 +101,7 @@ public struct StudioColorPicker: View {
                 .accessibilityLabel(title)
                 .accessibilityValue("#\(displayHex)")
             } label: {
-                Text(title)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                InspectorFieldLabel(title)
             }
             .frame(minHeight: DesignerTokens.controlHeight)
             .onChange(of: hex) { _, newValue in
@@ -155,9 +153,6 @@ public struct StudioColorPicker: View {
         .frame(width: inline ? 330 : 238)
         .onAppear {
             synchronize(with: hex)
-        }
-        .onDisappear {
-            commitHexDraft()
         }
     }
 
@@ -263,7 +258,7 @@ public struct StudioColorPicker: View {
         guard let normalized = Self.normalizedHex(newHex) else { return }
         let currentHSVHex = Self.rgbHex(hue: hue, saturation: saturation, value: value)
         guard normalized != currentHSVHex else {
-            if !isHexFieldFocused { hexDraft = normalized }
+            hexDraft = normalized
             return
         }
 
@@ -271,7 +266,9 @@ public struct StudioColorPicker: View {
         hue = components.hue
         saturation = components.saturation
         value = components.value
-        if !isHexFieldFocused { hexDraft = normalized }
+        // The binding may change while this field has focus (source conversion, undo, or another
+        // control). Keep the draft current so focus loss cannot commit an obsolete color over it.
+        hexDraft = normalized
     }
 
     private static let hueGradient = LinearGradient(

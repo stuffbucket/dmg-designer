@@ -111,7 +111,7 @@ private struct DesignerEditorContent: View {
             }
         }
         .background(WindowIdentityConfigurator(title: document.projectName, isEdited: document.isEdited))
-        .background(EscapeKeyMonitor(action: editor.clearSelection))
+        .background(EscapeKeyMonitor(action: editor.selection.handleEscape))
         .focusedSceneValue(
             \.editorCommandActions,
             EditorCommandActions(
@@ -121,7 +121,7 @@ private struct DesignerEditorContent: View {
                 delete: editor.itemCommands.deleteSelected
             )
         )
-        .onExitCommand(perform: editor.clearSelection)
+        .onExitCommand(perform: editor.selection.handleEscape)
     }
 
     private var sidebar: some View {
@@ -207,15 +207,6 @@ private struct DesignerEditorContent: View {
         )
     }
 
-    private var finderBackgroundResolver: FinderBackgroundResolver {
-        FinderBackgroundResolver(
-            document: document,
-            sampleImage: { asset, item in
-                editor.assets.sampledHex(asset: asset, at: item, document: document)
-            }
-        )
-    }
-
     private var inspector: some View {
         DesignerInspector(
             document: document,
@@ -225,12 +216,19 @@ private struct DesignerEditorContent: View {
             resolvedIcons: editor.assets.resolvedIcons,
             applicationIcon: { editor.applicationWorkflow.bundleIcon },
             applicationHasReadableIcon: { editor.applicationWorkflow.hasReadableIcon },
-            backgroundResolver: finderBackgroundResolver,
             onChooseImage: editor.assetWorkflow.choosePaintImage,
             onChooseIcon: { itemID in
                 editor.assetWorkflow.chooseIconAsset(for: itemID, reportError: editor.reportStatus)
             },
-            onRestoreIcon: editor.assetWorkflow.restoreApplicationIcon
+            onRestoreIcon: editor.assetWorkflow.restoreApplicationIcon,
+            onDropIcon: { itemID, url in
+                editor.assetWorkflow.applyIconAsset(
+                    url,
+                    for: itemID,
+                    reportError: editor.reportStatus
+                )
+            },
+            reportStatus: editor.reportStatus
         )
     }
 

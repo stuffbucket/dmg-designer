@@ -59,6 +59,11 @@ struct DesignerCanvasWorkspace<ToolPalette: View>: View {
                     finderBackgroundFills: document.finderBackgroundFills,
                     selectedItemIDs: document.selectedItemIDs,
                     resizeHandleItemID: selection.resizeHandleItemID,
+                    editingTextItemID: selection.editingTextItemID,
+                    editingTextDraft: selection.editingTextDraft,
+                    onBeginTextEditing: selection.beginTextEditing,
+                    onUpdateTextDraft: selection.updateTextDraft,
+                    onFinishTextEditing: selection.finishTextEditing,
                     finderPreviewAppearance: document.finderPreviewAppearance,
                     iconProvider: { item in assets[item.id] },
                     labelBackgroundProvider: { item in backgroundResolver.effectiveHex(for: item) },
@@ -80,7 +85,8 @@ struct DesignerCanvasWorkspace<ToolPalette: View>: View {
                             extending: NSEvent.modifierFlags.contains(.command)
                                 || NSEvent.modifierFlags.contains(.shift)
                         )
-                    }
+                    },
+                    usesTextPlacementCursor: selection.activeTool == .artwork(.text)
                 )
                 .scaleEffect(scale)
 

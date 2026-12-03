@@ -144,6 +144,163 @@ enum GeneratedPaintCatalog {
     }
 }
 
+// MARK: - Source catalog
+
+/// A concrete choice in the Fill source selector. Presets are distinct choices so the selector always
+/// describes the exact source being edited rather than only its broad paint kind.
+enum PaintSource: Hashable, Sendable, Identifiable {
+    case templateArtwork
+    case solid
+    case customGradient
+    case gradientPreset(String)
+    case image
+    case grain
+    case web
+
+    var id: String {
+        switch self {
+        case .templateArtwork: "templateArtwork"
+        case .solid: "solid"
+        case .customGradient: "customGradient"
+        case .gradientPreset(let id): "gradientPreset.\(id)"
+        case .image: "image"
+        case .grain: "grain"
+        case .web: "web"
+        }
+    }
+}
+
+enum PaintSourceGroup: Int, CaseIterable, Sendable {
+    case templateArtwork, solid, gradient, image, effects, web
+
+    var displayName: String {
+        switch self {
+        case .templateArtwork: "Template Artwork"
+        case .solid: "Solid"
+        case .gradient: "Gradient"
+        case .image: "Image"
+        case .effects: "Effects"
+        case .web: "Web"
+        }
+    }
+}
+
+struct PaintSourceDescriptor: Identifiable, Hashable, Sendable {
+    let source: PaintSource
+    let group: PaintSourceGroup
+    let displayName: String
+    let systemImage: String
+
+    var id: PaintSource { source }
+}
+
+enum PaintSourceCatalog {
+    /// Sources in the order used by both the add menu and the exact source selector.
+    static func sources(for capabilities: PaintRoleCapabilities) -> [PaintSourceDescriptor] {
+        guard capabilities.isSupported else { return [] }
+        var result: [PaintSourceDescriptor] = []
+        if capabilities.allowedGenerators.contains(.finderTemplate) {
+            result.append(PaintSourceDescriptor(
+                source: .templateArtwork,
+                group: .templateArtwork,
+                displayName: "Template Artwork",
+                systemImage: "rectangle.on.rectangle"
+            ))
+        }
+        if capabilities.allowedKinds.contains(.solid) {
+            result.append(PaintSourceDescriptor(source: .solid, group: .solid, displayName: "Solid", systemImage: "square.fill"))
+        }
+        if capabilities.allowedKinds.contains(.gradient) {
+            result.append(PaintSourceDescriptor(
+                source: .customGradient,
+                group: .gradient,
+                displayName: "Custom Gradient",
+                systemImage: "square.bottomhalf.filled"
+            ))
+        }
+        if capabilities.allowedKinds.contains(.gradient)
+            || capabilities.allowedGenerators.contains(.gradientPreset) {
+            result += ArtboardGradient.presets.map { preset in
+                PaintSourceDescriptor(
+                    source: .gradientPreset(preset.id),
+                    group: .gradient,
+                    displayName: preset.name,
+                    systemImage: "camera.filters"
+                )
+            }
+        }
+        if capabilities.allowedKinds.contains(.image) {
+            result.append(PaintSourceDescriptor(source: .image, group: .image, displayName: "Image", systemImage: "photo"))
+        }
+        if capabilities.allowedGenerators.contains(.grain) {
+            result.append(PaintSourceDescriptor(source: .grain, group: .effects, displayName: "Grain", systemImage: "circle.grid.3x3"))
+        }
+        if capabilities.allowedGenerators.contains(.webPage) {
+            result.append(PaintSourceDescriptor(source: .web, group: .web, displayName: "Web Page", systemImage: "globe"))
+        }
+        return result
+    }
+
+    static func source(for content: PaintContent) -> PaintSource? {
+        switch content {
+        case .solid: .solid
+        case .gradient: .customGradient
+        case .image: .image
+        case .generated(let generated):
+            switch generated.generator {
+            case .finderTemplate: .templateArtwork
+            case .gradientPreset: .gradientPreset(generated.gradientPresetID ?? ArtboardGradient.defaultID)
+            case .grain: .grain
+            case .webPage: .web
+            default: nil
+            }
+        case .unsupported: nil
+        }
+    }
+
+    /// Creates a source in the representation supported by this owner. Gradient presets remain
+    /// generated sources for backgrounds that support them, and become editable gradients elsewhere.
+    static func makePaint(
+        source: PaintSource,
+        for capabilities: PaintRoleCapabilities,
+        imageAsset: PaintAssetReference? = nil
+    ) -> Paint? {
+        switch source {
+        case .templateArtwork:
+            guard capabilities.allowedGenerators.contains(.finderTemplate) else { return nil }
+            return .generated(.finderTemplate(style: .minimal, accentHex: "4E7BFB"))
+        case .solid:
+            guard capabilities.allowedKinds.contains(.solid) else { return nil }
+            return .solid(hex: "D9D9D9")
+        case .customGradient:
+            guard capabilities.allowedKinds.contains(.gradient) else { return nil }
+            return .gradient(GradientPaint(
+                kind: .linear,
+                from: PaintColor(hex: "D9D9D9") ?? .white,
+                to: PaintColor(hex: "737373") ?? .black
+            ))
+        case .gradientPreset(let id):
+            if capabilities.allowedGenerators.contains(.gradientPreset) {
+                return .generated(.gradientPreset(id: id))
+            }
+            guard capabilities.allowedKinds.contains(.gradient),
+                  let gradient = GeneratedPaintCatalog.convertedToGradient(.gradientPreset(id: id)) else {
+                return nil
+            }
+            return .gradient(gradient)
+        case .image:
+            guard capabilities.allowedKinds.contains(.image) else { return nil }
+            return imageAsset.map { .image(ImageAssetPaint(asset: $0)) }
+        case .grain:
+            guard capabilities.allowedGenerators.contains(.grain) else { return nil }
+            return .generated(.grain(), opacity: 0.15, blendMode: .multiply)
+        case .web:
+            guard capabilities.allowedGenerators.contains(.webPage) else { return nil }
+            return .generated(.webPage(url: "https://"))
+        }
+    }
+}
+
 // MARK: - Owners
 
 enum PaintRole: String, CaseIterable, Identifiable, Sendable {
@@ -233,6 +390,25 @@ struct PaintRoleCapabilities: Sendable, Equatable {
         default:
             return true
         }
+    }
+
+    func hasRequiredBase(in stack: PaintStack) -> Bool {
+        guard let requiredBaseKind else { return true }
+        return stack.paints.first?.content.kind == requiredBaseKind
+    }
+
+    func isRequiredBasePaint(_ id: UUID, in stack: PaintStack) -> Bool {
+        requiredBaseKind != nil && stack.paints.first?.id == id && hasRequiredBase(in: stack)
+    }
+
+    /// Applies a proposed stack mutation only when it preserves (or repairs) the owner's base invariant.
+    @discardableResult
+    func mutateStack(_ stack: inout PaintStack, _ mutation: (inout PaintStack) -> Void) -> Bool {
+        var candidate = stack
+        mutation(&candidate)
+        guard hasRequiredBase(in: candidate) else { return false }
+        stack = candidate
+        return true
     }
 }
 
@@ -416,8 +592,8 @@ extension PaintOwnerCapabilities {
         return candidates.filter { issue in
             guard issue.isVisible else { return false }
             switch issue.kind {
-            case .unsupportedContent, .notCapturable, .unsupportedGenerator, .missingAsset: return true
-            case .notAllowedForOwner, .missingBasePaint: return false
+            case .unsupportedContent, .notCapturable, .unsupportedGenerator, .missingAsset, .missingBasePaint: return true
+            case .notAllowedForOwner: return false
             }
         }
     }

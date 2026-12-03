@@ -10,10 +10,8 @@ struct InspectorLabeledColumn<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: DesignerTokens.fieldCaptionSpacing) {
+            InspectorFieldLabel(label)
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)

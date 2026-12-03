@@ -46,7 +46,8 @@ final class CanvasInteractionController {
                         origin: origin,
                         handle: handle,
                         translation: value.translation,
-                        scale: scale
+                        scale: scale,
+                        locksAspectRatio: item.isAspectRatioLocked
                     )
                     document.items[index].width = frame.width
                     document.items[index].height = frame.height
@@ -109,11 +110,21 @@ final class CanvasInteractionController {
         handle: ResizeHandle,
         translation: CGSize,
         scale: CGFloat,
-        minimumSize: Double = 24
+        minimumSize: Double = 24,
+        locksAspectRatio: Bool = false
     ) -> CanvasItemFrame {
         let adjustedScale = max(scale, 0.01)
         let dx = Double(translation.width / adjustedScale)
         let dy = Double(translation.height / adjustedScale)
+        if locksAspectRatio, origin.width > 0, origin.height > 0 {
+            return lockedResizedFrame(
+                origin: origin,
+                handle: handle,
+                dx: dx,
+                dy: dy,
+                minimumSize: minimumSize
+            )
+        }
         var left = origin.x - origin.width / 2
         var right = origin.x + origin.width / 2
         var top = origin.y - origin.height / 2
@@ -150,6 +161,88 @@ final class CanvasInteractionController {
             y: snap((top + bottom) / 2),
             width: snap(right - left),
             height: snap(bottom - top)
+        )
+    }
+
+    private static func lockedResizedFrame(
+        origin: CanvasItemFrame,
+        handle: ResizeHandle,
+        dx: Double,
+        dy: Double,
+        minimumSize: Double
+    ) -> CanvasItemFrame {
+        let ratio = origin.width / origin.height
+        let minimumScale = max(minimumSize / origin.width, minimumSize / origin.height)
+        let left = origin.x - origin.width / 2
+        let right = origin.x + origin.width / 2
+        let top = origin.y - origin.height / 2
+        let bottom = origin.y + origin.height / 2
+
+        let scale: Double
+        switch handle {
+        case .left:
+            scale = max(minimumScale, (origin.width - dx) / origin.width)
+        case .right:
+            scale = max(minimumScale, (origin.width + dx) / origin.width)
+        case .top:
+            scale = max(minimumScale, (origin.height - dy) / origin.height)
+        case .bottom:
+            scale = max(minimumScale, (origin.height + dy) / origin.height)
+        case .topLeft, .topRight, .bottomRight, .bottomLeft:
+            let widthDelta = [.topLeft, .bottomLeft].contains(handle) ? -dx : dx
+            let heightDelta = [.topLeft, .topRight].contains(handle) ? -dy : dy
+            let widthScale = (origin.width + widthDelta) / origin.width
+            let heightScale = (origin.height + heightDelta) / origin.height
+            let dominant = abs(widthScale - 1) >= abs(heightScale - 1) ? widthScale : heightScale
+            scale = max(minimumScale, dominant)
+        }
+
+        let rawWidth = origin.width * scale
+        let rawHeight = origin.height * scale
+        let newWidth: Double
+        let newHeight: Double
+        if handle == .top || handle == .bottom {
+            newHeight = max(minimumSize, snap(rawHeight))
+            newWidth = newHeight * ratio
+        } else {
+            newWidth = max(minimumSize, minimumSize * ratio, snap(rawWidth))
+            newHeight = newWidth / ratio
+        }
+
+        let newX: Double
+        let newY: Double
+        switch handle {
+        case .left:
+            newX = right - newWidth / 2
+            newY = origin.y
+        case .right:
+            newX = left + newWidth / 2
+            newY = origin.y
+        case .top:
+            newX = origin.x
+            newY = bottom - newHeight / 2
+        case .bottom:
+            newX = origin.x
+            newY = top + newHeight / 2
+        case .topLeft:
+            newX = right - newWidth / 2
+            newY = bottom - newHeight / 2
+        case .topRight:
+            newX = left + newWidth / 2
+            newY = bottom - newHeight / 2
+        case .bottomRight:
+            newX = left + newWidth / 2
+            newY = top + newHeight / 2
+        case .bottomLeft:
+            newX = right - newWidth / 2
+            newY = top + newHeight / 2
+        }
+
+        return CanvasItemFrame(
+            x: snap(newX),
+            y: snap(newY),
+            width: newWidth,
+            height: newHeight
         )
     }
 }

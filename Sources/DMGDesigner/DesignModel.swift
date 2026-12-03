@@ -114,30 +114,7 @@ enum LayerBlendMode: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    var displayName: String {
-        switch self {
-        case .normal: "Normal"
-        case .darken: "Darken"
-        case .multiply: "Multiply"
-        case .colorBurn: "Color Burn"
-        case .lighten: "Lighten"
-        case .screen: "Screen"
-        case .colorDodge: "Color Dodge"
-        case .overlay: "Overlay"
-        case .softLight: "Soft Light"
-        case .hardLight: "Hard Light"
-        case .difference: "Difference"
-        case .exclusion: "Exclusion"
-        }
-    }
-
-    static let menuSections: [[LayerBlendMode]] = [
-        [.normal],
-        [.darken, .multiply, .colorBurn],
-        [.lighten, .screen, .colorDodge],
-        [.overlay, .softLight, .hardLight],
-        [.difference, .exclusion],
-    ]
+    var displayName: String { BlendModeCatalog.displayName(for: rawValue) }
 
     var swiftUIValue: BlendMode {
         switch self {
@@ -303,6 +280,7 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
     var symbolName: String = "sparkles"
     var width: Double = 0
     var height: Double = 0
+    var isAspectRatioLocked: Bool = false
     var opacity: Double = 1
     var isVisible: Bool = true
     var blendMode: LayerBlendMode = .normal
@@ -321,7 +299,7 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, label, x, y, sourcePath, customIconPath, imageScaleMode
         case labelTextHex, labelTextColorIsAutomatic, labelBackdrop, labelBackdropHex, fontFamily, fontWeight
-        case fontSize, lineSpacing, letterSpacing, textAlignment, symbolName, width, height
+        case fontSize, lineSpacing, letterSpacing, textAlignment, symbolName, width, height, isAspectRatioLocked
         case opacity, isVisible, blendMode, cornerRadius, rotation, isInstallInstruction
         case geometry, fills, stroke, templateRole
     }
@@ -348,6 +326,7 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         symbolName: String = "sparkles",
         width: Double = 0,
         height: Double = 0,
+        isAspectRatioLocked: Bool = false,
         opacity: Double = 1,
         isVisible: Bool = true,
         blendMode: LayerBlendMode = .normal,
@@ -380,6 +359,7 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         self.symbolName = symbolName
         self.width = width
         self.height = height
+        self.isAspectRatioLocked = isAspectRatioLocked
         self.opacity = opacity
         self.isVisible = isVisible
         self.blendMode = blendMode
@@ -416,6 +396,7 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         symbolName = try values.decodeIfPresent(String.self, forKey: .symbolName) ?? "sparkles"
         width = try values.decodeIfPresent(Double.self, forKey: .width) ?? 0
         height = try values.decodeIfPresent(Double.self, forKey: .height) ?? 0
+        isAspectRatioLocked = try values.decodeIfPresent(Bool.self, forKey: .isAspectRatioLocked) ?? false
         opacity = try values.decodeIfPresent(Double.self, forKey: .opacity) ?? 1
         isVisible = try values.decodeIfPresent(Bool.self, forKey: .isVisible) ?? true
         blendMode = try values.decodeIfPresent(LayerBlendMode.self, forKey: .blendMode) ?? .normal
@@ -457,6 +438,21 @@ struct CanvasItem: Codable, Identifiable, Equatable, Sendable {
         default:
             return nil
         }
+    }
+
+    /// Non-persisted stroke presented by the inspector until the user makes an edit. The paint ID is
+    /// derived from the owning item so repeated view updates preserve row identity.
+    static func defaultStroke(for itemID: UUID) -> StrokeSettings {
+        StrokeSettings.solid(
+            hex: "1F2024",
+            weight: 2,
+            join: .round,
+            paintID: PaintIdentity.derivedID(from: itemID, component: "stroke.0")
+        )
+    }
+
+    var defaultStroke: StrokeSettings {
+        Self.defaultStroke(for: id)
     }
 
     /// Idempotently fills in default paints and the install-instruction role. Existing values win.
