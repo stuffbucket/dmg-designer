@@ -834,7 +834,12 @@ enum ProjectBridge {
             if let relative = itemIconReferences[item.id] { icon = .asset(path: relative) }
             else if item.kind == .application { icon = .applicationBundle }
             else { icon = .system }
-            return .init(id: item.id.uuidString, kind: kind, name: name, x: item.x, y: item.y, source: source, icon: icon)
+            // Finder positions items by icon center; the design positions the icon-and-label stack.
+            let iconCenterY = item.y - FinderItemLayout.iconCenterOffset(
+                textSize: sourceConfiguration.textSize,
+                backdrop: item.labelBackdrop
+            )
+            return .init(id: item.id.uuidString, kind: kind, name: name, x: item.x, y: iconCenterY, source: source, icon: icon)
         }
 
         let background: ProjectManifest.Background = .asset(path: renderedBackgroundPath)

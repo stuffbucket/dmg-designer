@@ -114,6 +114,7 @@ public final class DMGBuilder {
             progress("Applying Finder layout")
             let attachment = try attach(workImageURL)
             attachedDevice = attachment.device
+            try hideSupportFiles(mountURL: attachment.mountURL)
             try configureFinder(
                 mountURL: attachment.mountURL,
                 manifest: manifest,
@@ -276,6 +277,7 @@ public final class DMGBuilder {
               set current view to icon view
               set toolbar visible to false
               set statusbar visible to false
+              set pathbar visible to false
               set bounds to {100, 100, 100 + (windowWidth of layoutValues), 100 + (windowHeight of layoutValues)}
             end tell
             tell icon view options of container window of diskObject
@@ -284,6 +286,11 @@ public final class DMGBuilder {
               set text size to labelPixels of layoutValues
               set background picture to backgroundFile of layoutValues
             end tell
+            -- Reopen so the new icon and label sizes apply before positions are set; positions set
+            -- earlier are reinterpreted under the old sizes and drift.
+            close container window of diskObject
+            open diskObject
+            delay 1
           end tell
           set argumentIndex to 6
           repeat while argumentIndex <= (count argv)
@@ -303,10 +310,12 @@ public final class DMGBuilder {
           end tell
         end run
         """
+        // Finder window bounds include the title bar; size the frame so the content area is exactly
+        // the designed window.
         var arguments = [
             "-e", script, mountURL.path,
             String(Int(manifest.finder.window.width)),
-            String(Int(manifest.finder.window.height)),
+            String(Int((manifest.finder.window.height + Self.finderTitleBarHeight).rounded())),
             String(Int(manifest.finder.iconSize)),
             String(Int(manifest.finder.textSize ?? 12))
         ]
@@ -314,6 +323,25 @@ public final class DMGBuilder {
             arguments += [position.0, String(Int(position.1)), String(Int(position.2))]
         }
         _ = try runFinderAppleScript(arguments)
+    }
+
+    /// Height of a standard titled window's title bar on this system (Finder windows with the toolbar,
+    /// status bar, and path bar hidden).
+    static var finderTitleBarHeight: Double {
+        let content = NSRect(x: 0, y: 0, width: 100, height: 100)
+        let frame = NSWindow.frameRect(forContentRect: content, styleMask: [.titled, .closable, .miniaturizable, .resizable])
+        return Double(frame.height - content.height)
+    }
+
+    /// Hides Finder support files even when Finder is set to show dot-files.
+    private func hideSupportFiles(mountURL: URL) throws {
+        for name in [".background", ".VolumeIcon.icns", ".fseventsd"] {
+            var url = mountURL.appendingPathComponent(name)
+            guard fileManager.fileExists(atPath: url.path) else { continue }
+            var values = URLResourceValues()
+            values.isHidden = true
+            try url.setResourceValues(values)
+        }
     }
 
     private func runFinderAppleScript(_ arguments: [String]) throws -> Data {
@@ -379,11 +407,30 @@ public final class DMGBuilder {
         return image
     }
 
+    /// Draws into a 2× bitmap sized in points, so Finder shows a sharp background at the designed size
+    /// regardless of the build machine's display scale.
     private func fittedImage(_ source: NSImage, size: NSSize) -> NSImage {
-        let image = NSImage(size: size)
-        image.lockFocus()
+        let scale = 2
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(size.width) * scale,
+            pixelsHigh: Int(size.height) * scale,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return source }
+        bitmap.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        NSGraphicsContext.current?.imageInterpolation = .high
         source.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .copy, fraction: 1)
-        image.unlockFocus()
+        NSGraphicsContext.restoreGraphicsState()
+        let image = NSImage(size: size)
+        image.addRepresentation(bitmap)
         return image
     }
 

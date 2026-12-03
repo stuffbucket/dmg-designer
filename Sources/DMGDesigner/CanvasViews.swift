@@ -480,6 +480,31 @@ private struct HandleOverlay: View {
     }
 }
 
+/// Layout of a Finder item (icon above its label) in the designer. Finder positions an item by its
+/// icon's center, while the designer centers the icon-and-label stack on the item's position, so
+/// exports shift by `iconCenterOffset` to land icons where the design shows them.
+enum FinderItemLayout {
+    static let iconLabelSpacing: CGFloat = 7
+
+    static func labelVerticalPadding(_ backdrop: LabelBackdropStyle) -> CGFloat {
+        switch backdrop {
+        case .none: 1
+        case .pill: 4
+        case .plate: 5
+        }
+    }
+
+    static func labelHeight(textSize: Double, backdrop: LabelBackdropStyle) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: textSize, weight: .medium)
+        return NSLayoutManager().defaultLineHeight(for: font) + 2 * labelVerticalPadding(backdrop)
+    }
+
+    /// Distance from the item's position (the stack's center) up to the icon's center.
+    static func iconCenterOffset(textSize: Double, backdrop: LabelBackdropStyle) -> Double {
+        Double((iconLabelSpacing + labelHeight(textSize: textSize, backdrop: backdrop)) / 2)
+    }
+}
+
 struct InstallerItemView: View {
     let item: CanvasItem
     let size: Double
@@ -500,7 +525,7 @@ struct InstallerItemView: View {
                     .padding(6)
                     .overlay(selectionBorder)
             } else {
-                VStack(spacing: 7) {
+                VStack(spacing: FinderItemLayout.iconLabelSpacing) {
                     icon
                         .frame(width: item.width > 0 ? item.width : size, height: item.height > 0 ? item.height : size)
                         .clipShape(RoundedRectangle(cornerRadius: item.cornerRadius, style: .continuous))
@@ -532,16 +557,16 @@ struct InstallerItemView: View {
 
         switch item.labelBackdrop {
         case .none:
-            label.padding(.horizontal, 3).padding(.vertical, 1)
+            label.padding(.horizontal, 3).padding(.vertical, FinderItemLayout.labelVerticalPadding(.none))
         case .pill:
             label
                 .padding(.horizontal, 10)
-                .padding(.vertical, 4)
+                .padding(.vertical, FinderItemLayout.labelVerticalPadding(.pill))
                 .background(Color(hex: item.labelBackdropHex).opacity(0.88), in: Capsule())
         case .plate:
             label
                 .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .padding(.vertical, FinderItemLayout.labelVerticalPadding(.plate))
                 .background(Color(hex: item.labelBackdropHex).opacity(0.88), in: RoundedRectangle(cornerRadius: 6))
         }
     }

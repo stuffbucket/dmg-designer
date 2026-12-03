@@ -550,6 +550,29 @@ final class DesignModelTests: XCTestCase {
     }
 
     @MainActor
+    func testProjectPackageStoresFinderIconCenters() throws {
+        let document = DesignDocument(template: TemplateCatalog.templates[2])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let packageURL = root.appendingPathComponent("Icons.dmgstudio")
+
+        try ProjectBridge.save(document.configuration, to: packageURL)
+        let data = try Data(contentsOf: packageURL.appendingPathComponent("manifest.json"))
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let finder = try XCTUnwrap(manifest["finder"] as? [String: Any])
+        let exportedItems = try XCTUnwrap(finder["items"] as? [[String: Any]])
+
+        for item in document.items where item.kind == .application || item.kind == .applicationsLink {
+            let exported = try XCTUnwrap(exportedItems.first { $0["id"] as? String == item.id.uuidString })
+            let offset = FinderItemLayout.iconCenterOffset(textSize: document.textSize, backdrop: item.labelBackdrop)
+            XCTAssertGreaterThan(offset, 0)
+            XCTAssertEqual(try XCTUnwrap(exported["x"] as? Double), item.x)
+            XCTAssertEqual(try XCTUnwrap(exported["y"] as? Double), item.y - offset, accuracy: 0.001)
+        }
+    }
+
+    @MainActor
     private func renderedGalleryPreview(_ template: DesignTemplate, items: [CanvasItem]) throws -> Data {
         let renderer = ImageRenderer(content: FinderWindowPreview(
             style: template.style,

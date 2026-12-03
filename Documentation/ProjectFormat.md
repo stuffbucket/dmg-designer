@@ -42,7 +42,7 @@ Export history is not part of the project format and never dirties a project. Th
 The manifest is direct JSON rather than an encoded Swift object graph:
 
 - `diskImage.volumeName`, `filesystem`, `format`, and `compression` map to `hdiutil` create/convert options.
-- `finder.window`, `background`, `iconSize`, `textSize`, and item `x`/`y` map to Finder window and icon-view settings. Their numeric dimensions use logical pixels (`px`); Retina background assets may contain 2× backing pixels.
+- `finder.window`, `background`, `iconSize`, `textSize`, and item `x`/`y` map to Finder window and icon-view settings. Their numeric dimensions use logical pixels (`px`); Retina background assets may contain 2× backing pixels. `finder.window` is the content area (the builder adds the title bar), and item `x`/`y` are Finder icon centers. DMG Studio's editor positions the icon-and-label stack, so it shifts each item up by half the label block when it writes the manifest.
 - The application source and Applications link map to electron-builder `contents` entries.
 
 Adapters should validate unsupported values rather than ignore them. DMG Studio's bundled builder creates unsigned, unnotarized images only; signing and notarization are outside this format and tool.
